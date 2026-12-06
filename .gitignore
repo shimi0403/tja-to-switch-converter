@@ -1,0 +1,17 @@
+switch_base_readassets/
+switch_output/
+*.unity3d
+*.acb
+*.awb
+*.fumen
+*.bin
+*.ips
+*.pchtxt
+*.nsp
+*.xci
+*.nca
+*.tik
+*.keys
+*.log
+_work_*/
+_tmp_*
