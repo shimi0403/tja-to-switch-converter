@@ -71,7 +71,8 @@ struct Modal {
 struct RunHandle {
     rx: Receiver<PipelineEvent>,
     cancel: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<Result<converter_core::pipeline::Summary, PipelineError>>>,
+    thread:
+        Option<std::thread::JoinHandle<Result<converter_core::pipeline::Summary, PipelineError>>>,
 }
 
 /// Theme preference chosen in the UI; `System` follows the OS.
@@ -1530,7 +1531,10 @@ mod tests {
     #[test]
     fn game_version_config_and_base_omission() {
         let mut s = state_with(4);
-        s.base = exe_dir().join("switch_base_readassets").display().to_string();
+        s.base = exe_dir()
+            .join("switch_base_readassets")
+            .display()
+            .to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let cfg = s.build_config(Path::new("list.txt"), cancel.clone());
         assert_eq!(cfg.game_version, GameVersion::Jp62);
