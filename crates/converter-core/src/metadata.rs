@@ -83,7 +83,7 @@ fn tag_end(text: &str, lt: usize) -> Option<usize> {
 }
 
 /// `StripTags` / `Strip-RichTextTags`: remove rich-text tags, then trim.
-pub(crate) fn strip_rich_tags(text: &str) -> String {
+pub fn strip_rich_tags(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }

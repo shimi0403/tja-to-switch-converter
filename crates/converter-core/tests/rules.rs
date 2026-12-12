@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use converter_core::metadata::{genre_no, is_excluded, normalize_title, SongId};
-use converter_core::slots::allocate;
+use converter_core::slots::{allocate, allocate_with_initial_used};
 use converter_core::tja::quick_titles;
 
 #[test]
@@ -214,4 +214,75 @@ fn allocate_slot_98_boundary_and_overflow() {
     // Invalid start slots are rejected (tja_to_switch.ps1:44-46).
     assert!(allocate(&[1], 3800, 0).is_err());
     assert!(allocate(&[1], 3800, 99).is_err());
+}
+
+#[test]
+fn allocate_with_initial_used_counts_preexisting_bytes() {
+    // Incremental packing pin (tja_to_switch.ps1:518-552, 758-765):
+    // bytes already on disk count toward the 3800 MB cap.
+    // Slot 1 already holds CAP-10: a 20-byte bundle no longer fits and
+    // rolls to slot 2; the next 20-byte bundle shares slot 2.
+    assert_eq!(
+        allocate_with_initial_used(&[20, 20], 3800, 1, &[(1, CAP - 10)]).unwrap(),
+        vec![2, 2]
+    );
+    // A bundle that exactly fills the remaining space stays.
+    assert_eq!(
+        allocate_with_initial_used(&[10, 1], 3800, 5, &[(5, CAP - 10)]).unwrap(),
+        vec![5, 6]
+    );
+    // No initial bytes behaves like allocate.
+    assert_eq!(
+        allocate_with_initial_used(&[10, 20], 3800, 3, &[]).unwrap(),
+        allocate(&[10, 20], 3800, 3).unwrap()
+    );
+}
+
+#[test]
+fn allocate_with_initial_used_skips_full_start_slots() {
+    // tja_to_switch.ps1:548-552: while used >= cap, advance before
+    // placing anything (unlike the per-bundle `>` rollover rule).
+    assert_eq!(
+        allocate_with_initial_used(&[1], 3800, 1, &[(1, CAP), (2, CAP)]).unwrap(),
+        vec![3]
+    );
+    // Over-cap pre-existing usage also skips.
+    assert_eq!(
+        allocate_with_initial_used(&[1], 3800, 1, &[(1, CAP + 5)]).unwrap(),
+        vec![2]
+    );
+    // Duplicate entries: last wins (script map assignment).
+    assert_eq!(
+        allocate_with_initial_used(&[1], 3800, 1, &[(1, CAP), (1, 0)]).unwrap(),
+        vec![1]
+    );
+}
+
+#[test]
+fn allocate_with_initial_used_oversize_bundle_lands_alone() {
+    // A bundle larger than the cap lands alone in a fresh slot
+    // (tja_to_switch.ps1:758 `slotBytes -gt 0` guard), here slot 2
+    // because slot 1 already holds 100 bytes; the next bundle rolls on.
+    assert_eq!(
+        allocate_with_initial_used(&[CAP + 1, 1], 3800, 1, &[(1, 100)]).unwrap(),
+        vec![2, 3]
+    );
+    // Rolling into a later pre-filled slot keeps its existing bytes:
+    // slot 2 already holds CAP-5, so a 10-byte bundle passes through to 3.
+    assert_eq!(
+        allocate_with_initial_used(&[10], 3800, 1, &[(1, CAP - 1), (2, CAP - 5)]).unwrap(),
+        vec![3]
+    );
+}
+
+#[test]
+fn allocate_with_initial_used_overflow_and_invalid() {
+    // Slot 98 already full: initial skip needs slot 99 -> error.
+    assert!(allocate_with_initial_used(&[1], 3800, 98, &[(98, CAP)]).is_err());
+    // Packing rolls past 98 -> error, never a wrap.
+    assert!(allocate_with_initial_used(&[CAP, 1], 3800, 98, &[]).is_err());
+    assert!(allocate_with_initial_used(&[1], 3800, 0, &[]).is_err());
+    assert!(allocate_with_initial_used(&[1], 3800, 99, &[]).is_err());
+    // cap 0: script's initial `>=` skip runs off the end and throws.
+    assert!(allocate_with_initial_used(&[], 0, 1, &[]).is_err());
 }
