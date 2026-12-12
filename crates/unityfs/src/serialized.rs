@@ -370,6 +370,7 @@ pub(crate) fn parse_serialized_file(sf: &[u8]) -> ReadResult<BundleData> {
     let mut text_assets: HashMap<i64, BundleAsset> = HashMap::new();
     let mut container_by_path_id: HashMap<i64, String> = HashMap::new();
     let mut order_list: Vec<i64> = Vec::new();
+    let mut bundle_name: Option<String> = None;
 
     let at = |abs: usize, what: &str| -> ReadResult<Reader<'_>> {
         if abs > sf.len() {
@@ -391,7 +392,12 @@ pub(crate) fn parse_serialized_file(sf: &[u8]) -> ReadResult<BundleData> {
         let cid = *types.get(type_idx as usize).ok_or_else(|| {
             BundleError::InvalidData(format!("type index {type_idx} out of bounds"))
         })?;
-        let abs_off = (data_offset + byte_start) as usize;
+        let abs_off_u64 = data_offset.checked_add(byte_start).ok_or_else(|| {
+            BundleError::InvalidData("object offset overflow in SerializedFile".into())
+        })?;
+        let abs_off = usize::try_from(abs_off_u64).map_err(|_| {
+            BundleError::InvalidData("object offset out of bounds in SerializedFile".into())
+        })?;
 
         if cid == 49 {
             let mut p = at(abs_off, "TextAsset")?;
@@ -417,7 +423,12 @@ pub(crate) fn parse_serialized_file(sf: &[u8]) -> ReadResult<BundleData> {
         } else if cid == 142 {
             let mut p = at(abs_off, "AssetBundle")?;
             let nlen = p.i32_le()?;
-            p.pos += aligned_len(nlen)?; // p at name start; C#: p += (nlen+3)&~3
+            let name_start = p.pos;
+            let ab_name = p.string_bytes(nlen)?;
+            p.pos = name_start + aligned_len(nlen)?;
+            if bundle_name.is_none() {
+                bundle_name = Some(ab_name);
+            }
             let pre_cnt = p.i32_le()?;
             if pre_cnt < 0 {
                 return invalid("negative preload count in AssetBundle object");
@@ -450,6 +461,7 @@ pub(crate) fn parse_serialized_file(sf: &[u8]) -> ReadResult<BundleData> {
     }
 
     Ok(BundleData {
+        bundle_name: bundle_name.unwrap_or_default(),
         unity_version: unity_ver,
         target_platform: target_plat,
         type_blobs,

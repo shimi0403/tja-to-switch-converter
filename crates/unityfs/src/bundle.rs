@@ -25,8 +25,15 @@ pub struct BundleAsset {
 /// `type_blobs` is in SerializedFile order (142 first, then 49 for bundles
 /// written by this crate). Each blob's first i32 (little-endian) is its
 /// class id, which is how the writer tells 142 from 49.
+///
+/// `bundle_name` is the AssetBundle object name (C#'s separate
+/// `WriteBundle` parameter, e.g. `"0001_swtaiko_001.unity3d"`): it is
+/// written into the AssetBundle object and hashed (MD5) for the CAB node
+/// name, independently of the output path's file name. On read it is
+/// captured from the AssetBundle object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleData {
+    pub bundle_name: String,
     pub unity_version: String,
     pub target_platform: i32,
     pub type_blobs: Vec<Vec<u8>>,
@@ -94,7 +101,6 @@ pub fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
     let _size = r.u64_be()?;
     let c_info_sz = r.u32_be()? as usize;
     let u_info_sz = r.u32_be()? as usize;
-    let _ = u_info_sz; // decompress() infers the length, like the C# trim
     let flags = r.u32_be()?;
 
     if ver >= 7 {
@@ -122,7 +128,14 @@ pub fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
     let info: Vec<u8> = if comp_type == 0 {
         info_raw
     } else if comp_type == 2 || comp_type == 3 {
-        lz4::decompress(&info_raw)?
+        let dec = lz4::decompress(&info_raw)?;
+        if dec.len() != u_info_sz {
+            return invalid(format!(
+                "blocks-info decompressed length {} != expected {u_info_sz}",
+                dec.len()
+            ));
+        }
+        dec
     } else {
         return Err(BundleError::Unsupported(format!(
             "Unsupported UnityFS info compression: {comp_type}"
@@ -133,13 +146,11 @@ pub fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
     ir.skip(16)?; // 16-byte hash
     let block_count = ir.u32_be()? as usize;
     let mut blocks: Vec<(u32, u32, u16)> = Vec::with_capacity(block_count.min(1 << 20));
-    let mut total_uncompressed: u64 = 0;
     for _ in 0..block_count {
         let u_sz = ir.u32_be()?;
         let c_sz = ir.u32_be()?;
         let b_flags = ir.u16_be()?;
         blocks.push((u_sz, c_sz, b_flags));
-        total_uncompressed += u_sz as u64;
     }
 
     let node_count = ir.u32_be()?;
@@ -152,20 +163,38 @@ pub fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
     let _node_flags = ir.u32_be()?;
     let _node_path = ir.c_str();
 
-    let mut raw: Vec<u8> = Vec::with_capacity(total_uncompressed as usize);
+    // No up-front reservation from untrusted header sizes: `raw` grows by
+    // validated block lengths only (each checked against the file / its
+    // declared uncompressed size below).
+    let mut raw: Vec<u8> = Vec::new();
     let mut bp = blocks_start;
-    for &(_u_sz, c_sz, b_flags) in &blocks {
+    for &(u_sz, c_sz, b_flags) in &blocks {
         let c_sz = c_sz as usize;
-        if bp + c_sz > data.len() {
+        let end = bp
+            .checked_add(c_sz)
+            .ok_or_else(|| BundleError::InvalidData("block data offset overflow".into()))?;
+        if end > data.len() {
             return invalid("block data extends past end of file");
         }
-        let chunk = &data[bp..bp + c_sz];
-        bp += c_sz;
+        let chunk = &data[bp..end];
+        bp = end;
         let bc = b_flags & 0x3F;
         if bc == 0 {
+            if c_sz as u64 != u_sz as u64 {
+                return invalid(format!(
+                    "raw block compressed size {c_sz} != uncompressed size {u_sz}"
+                ));
+            }
             raw.extend_from_slice(chunk);
         } else if bc == 2 || bc == 3 {
-            raw.extend_from_slice(&lz4::decompress(chunk)?);
+            let dec = lz4::decompress(chunk)?;
+            if dec.len() as u64 != u_sz as u64 {
+                return invalid(format!(
+                    "block decompressed length {} != expected {u_sz}",
+                    dec.len()
+                ));
+            }
+            raw.extend_from_slice(&dec);
         } else {
             return Err(BundleError::Unsupported(format!(
                 "Unsupported UnityFS block compression: {bc}"
@@ -173,12 +202,13 @@ pub fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
         }
     }
 
-    let node_off = node_off as usize;
-    let node_sz = node_sz as usize;
-    if node_off + node_sz > raw.len() {
+    let node_end = node_off
+        .checked_add(node_sz)
+        .ok_or_else(|| BundleError::InvalidData("serialized file node offset overflow".into()))?;
+    if node_end > raw.len() as u64 {
         return invalid("serialized file node extends past decompressed data");
     }
-    parse_serialized_file(&raw[node_off..node_off + node_sz])
+    parse_serialized_file(&raw[node_off as usize..node_end as usize])
 }
 
 /// Split `type_blobs` into (142, 49). Identification uses the class id in
@@ -214,7 +244,7 @@ fn cab_name(bundle_name: &str) -> String {
 }
 
 /// Port of `WriteBundle` with an explicit bundle name (the AssetBundle
-/// object name and CAB-MD5 input). `write_bundle` derives it from the path.
+/// object name and CAB-MD5 input), mirroring the C# parameter.
 fn write_bundle_named(
     path: &Path,
     bundle_name: &str,
@@ -322,15 +352,10 @@ fn write_bundle_named(
     Ok(())
 }
 
-/// Port of `WriteBundle`. The C# API takes the bundle name separately; this
-/// crate's `BundleData` has no such field, so the name is derived from the
-/// output path's file name (e.g. writing `.../0001_swtaiko_001` yields the
-/// bundle name `0001_swtaiko_001`). Callers needing a specific internal
-/// name must write to a path with that file name.
+/// Port of `WriteBundle`. The bundle (AssetBundle object) name comes from
+/// `data.bundle_name` — as in C#, callers pass e.g. `"<BundleFileName>
+/// .unity3d"` while writing to an unrelated temporary path; the name is
+/// independent of `path`'s file name.
 pub fn write_bundle(path: &Path, data: &BundleData) -> Result<(), BundleError> {
-    let bundle_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    write_bundle_named(path, &bundle_name, data)
+    write_bundle_named(path, &data.bundle_name, data)
 }

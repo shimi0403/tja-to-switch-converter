@@ -9,9 +9,10 @@
 //! CSHARP_FIXTURE=<path-to-fixture> cargo test -p unityfs --test csharp_parity -- --ignored
 //! ```
 //!
-//! The Rust side writes to a file named `parity.unity3d` because
-//! `write_bundle` derives the bundle (AssetBundle object) name — and thus
-//! the CAB-MD5 node name — from the output path's file name.
+//! The Rust side sets `bundle_name = "parity.unity3d"` on `BundleData`
+//! (the AssetBundle object name / CAB-MD5 input, as in C#) but writes to a
+//! differently-named output file, so byte equality does not depend on the
+//! output file name.
 //! Skipped (passes trivially) when `CSHARP_FIXTURE` is unset.
 
 use std::path::PathBuf;
@@ -42,6 +43,7 @@ fn synthetic_type_blob(class_id: i32, with_tree: bool) -> Vec<u8> {
 
 fn fixture_bundle() -> BundleData {
     BundleData {
+        bundle_name: "parity.unity3d".to_string(),
         unity_version: "2020.3.26f1".to_string(),
         target_platform: 38,
         type_blobs: vec![
@@ -82,7 +84,7 @@ fn csharp_writer_bytes_match() {
 
     let dir = std::env::temp_dir().join(format!("unityfs_parity_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("parity.unity3d"); // file name == C# bundleName
+    let path = dir.join("rust_written_output.bin"); // != bundle_name on purpose
     write_bundle(&path, &fixture_bundle()).unwrap();
     let got = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
