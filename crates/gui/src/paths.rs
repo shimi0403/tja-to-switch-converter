@@ -110,13 +110,14 @@ pub fn find_cli_exe(exe_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// One located bridge candidate: the `Bridge.dll` to run via
-/// `dotnet`, plus the game-root hint to pass as `--game-root`
+/// One located bridge candidate: the bridge executable/dll to run
+/// (`Bridge.exe` apphost launched directly, `Bridge.dll` via
+/// `dotnet`), plus the game-root hint to pass as `--game-root`
 /// (the bridge itself also honours `$GAME_ROOT` / upward
 /// discovery, but an explicit hint removes the ambiguity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeCandidate {
-    pub dll: PathBuf,
+    pub path: PathBuf,
     pub game_root: Option<PathBuf>,
 }
 
@@ -153,12 +154,13 @@ pub fn find_game_root_with<F: Fn(&Path) -> bool>(starts: &[&Path], is_file: &F) 
 /// [`find_bridge_with`]):
 /// 1. `$BRIDGE_DLL` env override (game-root hint: `$GAME_ROOT`,
 ///    else the derived root);
-/// 2. `Bridge.dll` next to the GUI executable (the shipped
-///    release layout: GUI exe + CLI exe + `Bridge.dll` together);
+/// 2. `Bridge.exe`, then `Bridge.dll`, next to the GUI executable
+///    (the shipped release layout: GUI exe + CLI exe + bridge
+///    together; see `scripts/package-release.ps1`);
 /// 3. game-root derivation — `$GAME_ROOT` env, else walk up from
 ///    the TJA source dir, then the current dir, then the exe dir,
 ///    looking for the plugin DLL (see [`find_game_root_with`]) —
-///    yielding `Bridge.dll` in the game root and `Bridge.dll`
+///    yielding `Bridge.exe`/`Bridge.dll` in the game root and
 ///    next to the plugin DLL.
 ///
 /// Pure over the injected inputs and `is_file` predicate.
@@ -175,15 +177,20 @@ pub fn bridge_candidates<F: Fn(&Path) -> bool>(
         .or_else(|| find_game_root_with(&[source_dir, current_dir, exe_dir], is_file));
     let mut out: Vec<BridgeCandidate> = Vec::new();
     let mut push = |dll: PathBuf, game_root: Option<PathBuf>| {
-        if !out.iter().any(|c| c.dll == dll) {
-            out.push(BridgeCandidate { dll, game_root });
+        if !out.iter().any(|c| c.path == dll) {
+            out.push(BridgeCandidate {
+                path: dll,
+                game_root,
+            });
         }
     };
     if let Some(env_dll) = env_bridge.filter(|p| !p.as_os_str().is_empty()) {
         push(env_dll.to_path_buf(), derived_root.clone());
     }
+    push(exe_dir.join("Bridge.exe"), derived_root.clone());
     push(exe_dir.join("Bridge.dll"), derived_root.clone());
     if let Some(root) = &derived_root {
+        push(root.join("Bridge.exe"), Some(root.clone()));
         push(root.join("Bridge.dll"), Some(root.clone()));
         push(
             root.join("BepInEx/plugins/RF.TekaTeka/Bridge.dll"),
@@ -212,7 +219,7 @@ pub fn find_bridge_with<F: Fn(&Path) -> bool>(
         is_file,
     )
     .into_iter()
-    .find(|c| is_file(&c.dll))
+    .find(|c| is_file(&c.path))
 }
 
 /// Locate the bridge for Select-Unconverted from the real
@@ -435,14 +442,18 @@ mod tests {
         let plugin_dll = game.join("BepInEx/plugins/RF.TekaTeka/RF.TekaTeka.dll");
         let env_dll = PathBuf::from("env/Bridge.dll");
         let exe_sibling = exe_dir.join("Bridge.dll");
+        let exe_sibling_exe = exe_dir.join("Bridge.exe");
         let root_sibling = game.join("Bridge.dll");
+        let root_sibling_exe = game.join("Bridge.exe");
         let plugin_sibling = game.join("BepInEx/plugins/RF.TekaTeka/Bridge.dll");
 
         let all: HashSet<PathBuf> = [
             plugin_dll.clone(),
             env_dll.clone(),
             exe_sibling.clone(),
+            exe_sibling_exe.clone(),
             root_sibling.clone(),
+            root_sibling_exe.clone(),
             plugin_sibling.clone(),
         ]
         .into_iter()
@@ -453,12 +464,14 @@ mod tests {
         // game-root siblings (root, plugin dir). Game root derived
         // by walking up from the TJA source to the plugin DLL.
         let cands = bridge_candidates(Some(&env_dll), None, &exe_dir, &source, &cwd, &exists);
-        let dlls: Vec<PathBuf> = cands.iter().map(|c| c.dll.clone()).collect();
+        let dlls: Vec<PathBuf> = cands.iter().map(|c| c.path.clone()).collect();
         assert_eq!(
             dlls,
             vec![
                 env_dll.clone(),
+                exe_sibling_exe.clone(),
                 exe_sibling.clone(),
+                root_sibling_exe.clone(),
                 root_sibling.clone(),
                 plugin_sibling.clone()
             ]
@@ -483,29 +496,29 @@ mod tests {
                 Some(&env_dll),
                 None
             )
-            .map(|c| c.dll),
+            .map(|c| c.path),
             Some(env_dll.clone())
         );
         // Env override set but missing on disk: fall through.
         assert_eq!(
-            pick(&[exe_sibling.clone()], Some(&env_dll), None).map(|c| c.dll),
+            pick(&[exe_sibling.clone()], Some(&env_dll), None).map(|c| c.path),
             Some(exe_sibling.clone())
         );
         // No exe sibling: game-root sibling, hint = derived root.
         let found = pick(&[plugin_dll.clone(), root_sibling.clone()], None, None)
             .expect("game-root sibling should be found");
-        assert_eq!(found.dll, root_sibling);
+        assert_eq!(found.path, root_sibling);
         assert_eq!(found.game_root.as_deref(), Some(game.as_path()));
         // Only the plugin-dir sibling exists.
         assert_eq!(
-            pick(&[plugin_dll.clone(), plugin_sibling.clone()], None, None).map(|c| c.dll),
+            pick(&[plugin_dll.clone(), plugin_sibling.clone()], None, None).map(|c| c.path),
             Some(plugin_sibling.clone())
         );
         // GAME_ROOT env alone (no plugin marker) still yields the
         // game-root sibling candidate with that root as hint.
         let found = pick(&[root_sibling.clone()], None, Some(&game))
             .expect("GAME_ROOT env should yield root sibling");
-        assert_eq!(found.dll, root_sibling);
+        assert_eq!(found.path, root_sibling);
         assert_eq!(found.game_root.as_deref(), Some(game.as_path()));
         // Nothing exists anywhere: no bridge.
         assert_eq!(pick(&[], None, None), None);

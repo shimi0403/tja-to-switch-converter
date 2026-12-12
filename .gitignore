@@ -18,3 +18,4 @@ _tmp_*
 target/
 crates/bridge/bin/
 crates/bridge/obj/
+dist/

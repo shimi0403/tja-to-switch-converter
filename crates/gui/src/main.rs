@@ -1,3 +1,8 @@
+//! Release builds launch as a windowed app (double-clicking the exe
+//! shows no console window). Debug builds keep the console so
+//! `-TestMode` output stays visible when run from a terminal.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod i18n;
 mod paths;

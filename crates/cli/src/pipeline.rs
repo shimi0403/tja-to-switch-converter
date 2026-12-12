@@ -276,14 +276,45 @@ fn resolve_base_read_assets(
     ))
 }
 
+/// Bridge siblings shipped next to this executable, in preference
+/// order: the `Bridge.exe` apphost first, then `Bridge.dll`.
+fn sibling_bridge_candidates(dir: &Path) -> [PathBuf; 2] {
+    [dir.join("Bridge.exe"), dir.join("Bridge.dll")]
+}
+
 fn bridge_dll_path() -> Result<PathBuf, PipelineError> {
-    match std::env::var_os("BRIDGE_DLL") {
-        Some(v) if !v.is_empty() => Ok(PathBuf::from(v)),
-        _ => Err(PipelineError::MissingBridge(
-            "BRIDGE_DLL environment variable is not set; set BRIDGE_DLL to the path of \
-             Bridge.dll (the .NET bridge) to convert songs"
-                .to_owned(),
-        )),
+    if let Some(v) = std::env::var_os("BRIDGE_DLL").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(v));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for cand in sibling_bridge_candidates(dir) {
+                if cand.is_file() {
+                    return Ok(cand);
+                }
+            }
+        }
+    }
+    Err(PipelineError::MissingBridge(
+        "BRIDGE_DLL environment variable is not set and no Bridge.exe/Bridge.dll \
+         was found next to this executable; set BRIDGE_DLL to the path of the \
+         .NET bridge to convert songs"
+            .to_owned(),
+    ))
+}
+
+/// Launch a bridge path: a `Bridge.exe` apphost runs directly;
+/// a `Bridge.dll` runs under `dotnet`.
+fn bridge_command(path: &Path) -> Command {
+    let is_exe = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if is_exe {
+        Command::new(path)
+    } else {
+        let mut cmd = Command::new("dotnet");
+        cmd.arg(path);
+        cmd
     }
 }
 
@@ -1173,8 +1204,7 @@ struct BridgeClient {
 
 impl BridgeClient {
     fn spawn(dll: &Path, game_root: Option<&Path>) -> Result<Self, PipelineError> {
-        let mut cmd = Command::new("dotnet");
-        cmd.arg(dll);
+        let mut cmd = bridge_command(dll);
         if let Some(gr) = game_root {
             cmd.arg("--game-root").arg(gr);
         }
@@ -2785,6 +2815,15 @@ mod tests {
         // Untouched table is byte-identical to the input.
         let fresh = JsonTable::from_text(text).unwrap();
         assert_eq!(String::from_utf8(fresh.to_bytes()).unwrap(), text);
+    }
+
+    #[test]
+    fn sibling_bridge_prefers_exe_over_dll() {
+        let dir = Path::new("tool");
+        assert_eq!(
+            sibling_bridge_candidates(dir),
+            [dir.join("Bridge.exe"), dir.join("Bridge.dll")]
+        );
     }
 
     #[test]

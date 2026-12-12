@@ -1,4 +1,4 @@
-//! egui application ported from the WinForms layout of
+﻿//! egui application ported from the WinForms layout of
 //! `tja_to_switch_gui.ps1` (layout lines 111-472).
 //!
 //! The GUI persists no settings (the WinForms GUI keeps only
@@ -127,7 +127,7 @@ fn cli_bridge_env(candidate: Option<&paths::BridgeCandidate>) -> Vec<(&'static s
     let Some(candidate) = candidate else {
         return Vec::new();
     };
-    let mut out = vec![("BRIDGE_DLL", candidate.dll.clone())];
+    let mut out = vec![("BRIDGE_DLL", candidate.path.clone())];
     if let Some(game_root) = &candidate.game_root {
         out.push(("GAME_ROOT", game_root.clone()));
     }
@@ -438,7 +438,7 @@ impl UIState {
         let source_dir = PathBuf::from(self.source.trim());
         let Some(bridge) = paths::find_bridge_dll(&gui_dir, &source_dir) else {
             self.log(
-                "[ERR] Bridge.dll not found next to the GUI executable or under the game root; set BRIDGE_DLL to its path."
+                "[ERR] Bridge.exe/Bridge.dll not found next to the GUI executable or under the game root; set BRIDGE_DLL to its path."
                     .to_owned(),
             );
             self.status = Status::Done(-1);
@@ -742,6 +742,21 @@ fn kill_tree(child: &mut Child) {
     }
 }
 
+/// Launch a bridge path: a `Bridge.exe` apphost runs directly;
+/// a `Bridge.dll` runs under `dotnet`.
+fn bridge_command(path: &Path) -> Command {
+    let is_exe = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if is_exe {
+        Command::new(path)
+    } else {
+        let mut cmd = Command::new("dotnet");
+        cmd.arg(path);
+        cmd
+    }
+}
+
 /// Bridge `compute_hash` batch: plugin MurmurHash2 over raw file
 /// bytes, formatted `tja{hash:08x}` (the PowerShell GUI's
 /// `ComputeSongIdsParallel`).
@@ -765,9 +780,8 @@ fn compute_hashes(
         return Ok(HashMap::new());
     }
     let candidate = paths::find_bridge_dll(exe_dir, source_dir)
-        .ok_or_else(|| "no Bridge.dll found".to_owned())?;
-    let mut cmd = Command::new("dotnet");
-    cmd.arg(&candidate.dll);
+        .ok_or_else(|| "no Bridge.exe/Bridge.dll found".to_owned())?;
+    let mut cmd = bridge_command(&candidate.path);
     if let Some(gr) = &candidate.game_root {
         cmd.arg("--game-root").arg(gr);
     }
@@ -1523,7 +1537,7 @@ mod tests {
     fn cli_bridge_env_cases() {
         assert_eq!(cli_bridge_env(None), Vec::<(&'static str, PathBuf)>::new());
         let sibling = paths::BridgeCandidate {
-            dll: PathBuf::from("tool/Bridge.dll"),
+            path: PathBuf::from("tool/Bridge.dll"),
             game_root: None,
         };
         assert_eq!(
@@ -1531,7 +1545,7 @@ mod tests {
             vec![("BRIDGE_DLL", PathBuf::from("tool/Bridge.dll"))]
         );
         let with_root = paths::BridgeCandidate {
-            dll: PathBuf::from("tool/Bridge.dll"),
+            path: PathBuf::from("tool/Bridge.dll"),
             game_root: Some(PathBuf::from("game")),
         };
         assert_eq!(

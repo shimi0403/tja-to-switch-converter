@@ -23,12 +23,23 @@ cargo build --release --workspace
 dotnet build crates/bridge -c Release
 ```
 
-ブリッジの配置方法:
+そのままダブルクリックで起動できる配布レイアウトを作る場合:
 
-- **GUI** (`tja-to-switch-gui.exe`): `BRIDGE_DLL` 環境変数 → GUI exe と同じフォルダの `Bridge.dll` → ゲームルート直下 → `BepInEx\plugins\RF.TekaTeka\` フォルダ、の順で自動検出します（`GAME_ROOT` 環境変数もゲームルートのヒントとして使われます）。
-- **CLI** (`tja-to-switch.exe`): `BRIDGE_DLL` 環境変数で `Bridge.dll` のパスを指定してください（未設定の場合は変換開始前にエラーになります）。`GAME_ROOT` 環境変数もブリッジに伝わります。
+```powershell
+.\scripts\package-release.ps1
+# 出力: dist\tja-to-switch-win-x64\
+#   tja-to-switch-gui.exe（ダブルクリックで起動する GUI 本体）
+#   tja-to-switch.exe / Bridge.exe / Bridge.dll / Bridge.runtimeconfig.json
+```
 
-配布レイアウトの目安: `tja-to-switch.exe` と `tja-to-switch-gui.exe` と `Bridge.dll` を同じフォルダに置くと、GUI はそのまま使えます。CLI は配置場所から自動検出しないため、`BRIDGE_DLL` 環境変数で `Bridge.dll` のパスを指定してください。
+ブリッジは .NET の apphost exe（`Bridge.exe`）として同梱され、GUI/CLI から直接起動されます（`Bridge.dll` だけを置いた場合は `dotnet` 経由で起動します）。ブリッジの実行には .NET 8 ランタイムが必要です。
+
+ブリッジの探索順序:
+
+- **GUI** (`tja-to-switch-gui.exe`): `BRIDGE_DLL` 環境変数 → GUI exe と同じフォルダの `Bridge.exe` / `Bridge.dll` → ゲームルート直下 → `BepInEx\plugins\RF.TekaTeka\` フォルダ、の順で自動検出します（`GAME_ROOT` 環境変数もゲームルートのヒントとして使われます）。
+- **CLI** (`tja-to-switch.exe`): `BRIDGE_DLL` 環境変数 → 自身と同じフォルダの `Bridge.exe` / `Bridge.dll`、の順で解決します（どちらも無い場合は変換開始前にエラーになります）。`GAME_ROOT` 環境変数もブリッジに伝わります。
+
+配布レイアウトの目安: `tja-to-switch.exe` と `tja-to-switch-gui.exe` と `Bridge.exe`（および `Bridge.dll` / `Bridge.runtimeconfig.json`）を同じフォルダに置くと、GUI はそのままダブルクリックで使え、CLI も環境変数なしで動作します。
 
 ## ファイル構成
 
@@ -38,6 +49,7 @@ dotnet build crates/bridge -c Release
 - `crates/gui` : GUI (`tja-to-switch-gui`、egui)
 - `crates/bridge` : .NET 8 ブリッジ。Rust からゲーム DLL 呼び出しを NDJSON プロトコル経由で行う薄いラッパー
 - `scripts/parity.sh` : 旧 PowerShell CLI と Rust CLI の出力がバイト一致するか検証する parity ゲート
+- `scripts/package-release.ps1` : ダブルクリック起動可能な exe 配布レイアウト（`dist\`）をビルドするスクリプト
 - `tja_to_switch.ps1` / `tja_to_switch_gui.ps1` / `tja_to_switch.bat` / `tja_to_switch_gui.bat` / `UnityFsHelper.cs` : 旧 PowerShell 版ツール（下記「移行メモ」参照）
 
 ## 使い方
