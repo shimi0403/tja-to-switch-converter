@@ -1,0 +1,178 @@
+//! Opt-in song-ID parity check (Task 3, Step 7).
+//!
+//! Gated by `TJA_BASE_DIR` (tree of `.tja` files) and `BRIDGE_DLL`
+//! (path to the built `Bridge.dll`, or a bridge executable). Skips
+//! cleanly when either env var is unset; run with `-- --ignored`.
+//!
+//! What is compared: the bridge `pre_scan` `file_hash`
+//! (`TjaSongInfo.FileHash`), formatted through
+//! `SongId::from_file_hash`, against the bridge `compute_hash` result
+//! (MurmurHash2 over the raw bytes — the old GUI's
+//! `ComputeSongIdsParallel` path) formatted with the PowerShell CLI's
+//! own expression (`"tja" + ("{0:x8}" -f [uint32]$hash)`,
+//! `tja_to_switch.ps1:608-609`). Invoking the full PowerShell converter
+//! just to read its IDs would need a complete game/output setup, so
+//! its formatting expression is replicated here instead; see
+//! task-3-report.md.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use converter_core::metadata::SongId;
+use serde_json::{json, Value};
+
+fn collect_tja(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        Err(_) => return,
+    };
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            // Mirrors tja_to_switch.ps1:563-565 discovery exclusions.
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            if matches!(name.as_deref(), Some(".cache") | Some("ESE_clone")) {
+                continue;
+            }
+            collect_tja(&path, out);
+        } else if path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("tja"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn spawn_bridge(bridge_dll: &str) -> Child {
+    let mut cmd = if bridge_dll.to_lowercase().ends_with(".dll") {
+        let mut c = Command::new("dotnet");
+        c.arg(bridge_dll);
+        c
+    } else {
+        Command::new(bridge_dll)
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("failed to spawn bridge {bridge_dll}: {e}"))
+}
+
+fn run_bridge(bridge_dll: &str, req1: Value, req2: Value) -> (Value, Value) {
+    let mut child = spawn_bridge(bridge_dll);
+    let responses: HashMap<i64, Value> = {
+        let mut stdin = child.stdin.take().expect("bridge stdin");
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+        writeln!(stdin, "{{\"id\":3,\"op\":\"end\"}}").unwrap();
+        drop(stdin);
+
+        let stdout = child.stdout.take().expect("bridge stdout");
+        let mut map = HashMap::new();
+        for line in BufReader::new(stdout).lines() {
+            let line = line.expect("read bridge response");
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let v: Value = serde_json::from_str(line).expect("bridge response is JSON");
+            if let Some(id) = v.get("id").and_then(Value::as_i64) {
+                map.insert(id, v);
+            }
+        }
+        map
+    };
+    let status = child.wait().expect("wait bridge");
+    assert!(status.success(), "bridge exited with {status}");
+    let r1 = responses.get(&1).expect("pre_scan response").clone();
+    let r2 = responses.get(&2).expect("compute_hash response").clone();
+    (r1, r2)
+}
+
+#[test]
+#[ignore = "requires TJA_BASE_DIR and BRIDGE_DLL env vars"]
+fn song_ids_match_old_tool() {
+    let (Ok(base), Ok(bridge)) = (std::env::var("TJA_BASE_DIR"), std::env::var("BRIDGE_DLL"))
+    else {
+        eprintln!("TJA_BASE_DIR or BRIDGE_DLL unset; skipping");
+        return;
+    };
+    if base.is_empty() || bridge.is_empty() {
+        eprintln!("TJA_BASE_DIR or BRIDGE_DLL empty; skipping");
+        return;
+    }
+
+    let mut paths = Vec::new();
+    collect_tja(Path::new(&base), &mut paths);
+    assert!(!paths.is_empty(), "no .tja files under {base}");
+
+    let path_strs: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let req1 = json!({"id": 1, "op": "pre_scan", "paths": path_strs});
+    let req2 = json!({"id": 2, "op": "compute_hash", "paths": path_strs});
+    let (scan, hashes) = run_bridge(&bridge, req1, req2);
+
+    for (label, resp) in [("pre_scan", &scan), ("compute_hash", &hashes)] {
+        assert_eq!(
+            resp.get("ok"),
+            Some(&Value::Bool(true)),
+            "{label} failed: {}",
+            resp.get("error").cloned().unwrap_or(Value::Null)
+        );
+    }
+
+    let mut file_hash: HashMap<String, u64> = HashMap::new();
+    let mut errors: Vec<String> = Vec::new();
+    for item in scan["items"].as_array().expect("pre_scan items") {
+        match (item.get("path"), item.get("file_hash")) {
+            (Some(p), Some(h)) if !item.as_object().is_some_and(|o| o.contains_key("error")) => {
+                file_hash.insert(
+                    p.as_str().unwrap_or_default().to_string(),
+                    h.as_u64().expect("file_hash is u32"),
+                );
+            }
+            _ => errors.push(format!("{item}")),
+        }
+    }
+    assert!(errors.is_empty(), "pre_scan item errors: {errors:?}");
+
+    let mut murmur: HashMap<String, u64> = HashMap::new();
+    for item in hashes["items"].as_array().expect("compute_hash items") {
+        if let (Some(p), Some(h)) = (item.get("path"), item.get("hash")) {
+            murmur.insert(
+                p.as_str().unwrap_or_default().to_string(),
+                h.as_u64().expect("hash is u32"),
+            );
+        }
+    }
+
+    let mut mismatches: Vec<String> = Vec::new();
+    for path in &path_strs {
+        let Some(hash) = file_hash.get(path) else {
+            mismatches.push(format!("{path}: missing pre_scan file_hash"));
+            continue;
+        };
+        let Some(mhash) = murmur.get(path) else {
+            mismatches.push(format!("{path}: missing compute_hash"));
+            continue;
+        };
+        // Rust side: SongId formatting of the pre_scan FileHash.
+        let rust_id = SongId::from_file_hash(*hash as u32).0;
+        // Old side: PowerShell CLI expression over the MurmurHash2 hash.
+        let old_id = format!("tja{mhash:08x}");
+        if rust_id != old_id {
+            mismatches.push(format!("{path}: rust={rust_id} old={old_id}"));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} song ID mismatch(es):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}
