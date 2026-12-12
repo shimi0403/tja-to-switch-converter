@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -545,11 +545,8 @@ impl UIState {
             if thread_done {
                 // Channel drained above; one more pass in case the
                 // thread sent final events just before finishing.
-                loop {
-                    match handle.rx.try_recv() {
-                        Ok(ev) => pending.push(ev),
-                        Err(_) => break,
-                    }
+                while let Ok(ev) = handle.rx.try_recv() {
+                    pending.push(ev);
                 }
                 let thread = handle.thread.take();
                 match thread.map(|t| t.join()) {
