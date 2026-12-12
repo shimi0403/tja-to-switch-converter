@@ -412,6 +412,14 @@ fn resolve_font_type(text: &str, non_ascii_default: i64) -> i64 {
     }
 }
 
+/// Title-screen credit text (`tja_to_switch.ps1:413`). The script
+/// writes the literal `{0}` (never substituted); mirror it exactly so
+/// `title_version_number` bytes and the `need_base_refresh`
+/// comparison match PS-produced output.
+fn credit_text(pack_name: &str, credit_name: &str) -> String {
+    format!("Version : {{0}}\n{pack_name}\nBy {credit_name}")
+}
+
 /// `Convert-SteamFontType` (`tja_to_switch.ps1:174-183`).
 fn convert_steam_font_type(st: i64) -> i64 {
     match st {
@@ -419,6 +427,7 @@ fn convert_steam_font_type(st: i64) -> i64 {
         1 => 3,
         2 => 1,
         3 => 4,
+        4 => 2,
         _ => 0,
     }
 }
@@ -1519,7 +1528,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     // --- title screen credit (tja_to_switch.ps1:410-435) ---
     let mut need_base_refresh = !had_search_keys || need_schema_refresh;
     if let Some(&idx) = wd_key_to_idx.get("title_version_number") {
-        let credit = format!("Version : {}\nBy {}", args.pack_name, args.credit_name);
+        let credit = credit_text(&args.pack_name, &args.credit_name);
         let cred = &mut wd.items[idx];
         if obj_str(cred, "japaneseText").as_deref() != Some(&credit) {
             need_base_refresh = true;
@@ -2418,6 +2427,30 @@ mod tests {
         assert_eq!(parse_slot_number("SDCache."), None);
         assert_eq!(parse_slot_number("SDCache.x1"), None);
         assert_eq!(parse_slot_number("_work_123"), None);
+    }
+
+    #[test]
+    fn credit_text_mirrors_ps_literal() {
+        // tja_to_switch.ps1:413 writes the literal "{0}" (never
+        // substituted in the script): "Version : {0}`n$PackName`nBy
+        // $CreditName". Pin the exact bytes, including "{0}".
+        assert_eq!(
+            credit_text("shimix", "shimi"),
+            "Version : {0}\nshimix\nBy shimi"
+        );
+        assert_eq!(credit_text("mypack", "me"), "Version : {0}\nmypack\nBy me");
+    }
+
+    #[test]
+    fn convert_steam_font_type_all_arms() {
+        // tja_to_switch.ps1:174-183, including 4 => 2 and default => 0.
+        assert_eq!(convert_steam_font_type(0), 0);
+        assert_eq!(convert_steam_font_type(1), 3);
+        assert_eq!(convert_steam_font_type(2), 1);
+        assert_eq!(convert_steam_font_type(3), 4);
+        assert_eq!(convert_steam_font_type(4), 2);
+        assert_eq!(convert_steam_font_type(5), 0);
+        assert_eq!(convert_steam_font_type(-1), 0);
     }
 
     #[test]
