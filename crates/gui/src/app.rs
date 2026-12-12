@@ -131,6 +131,7 @@ pub struct UIState {
     pub exclude_non_std: bool,
     pub title_id_text: String,
     pub title_id_preset: Option<usize>,
+    pub game_version_preset: usize,
     pub log_lines: Vec<String>,
     /// Joined log text cache, keyed by `log_version`. Rebuilding one
     /// label per line every frame (up to 10k clones + layouts at
@@ -201,6 +202,7 @@ impl UIState {
             exclude_non_std: true,
             title_id_text: i18n::tr(lang, TID_KEYS[0]).to_owned(),
             title_id_preset: Some(0),
+            game_version_preset: 0,
             log_lines: Vec::new(),
             log_version: 0,
             log_cache: (0, String::new()),
@@ -406,8 +408,13 @@ impl UIState {
     /// CLI argument list for a conversion run, mirroring the
     /// PowerShell GUI's argument construction (lines 1065-1092)
     /// against the Rust CLI's accepted long flags.
+    fn game_version_str(&self) -> &'static str {
+        paths::GAME_VERSIONS[self.game_version_preset.min(paths::GAME_VERSIONS.len() - 1)]
+    }
+
     fn build_cli_args(&self, selected_file: &Path) -> Vec<String> {
         let tid = paths::selected_title_id(self.title_id_text.trim());
+        let ver = self.game_version_str();
         let mut args: Vec<String> = vec![
             "--source-dir".into(),
             self.source.trim().to_owned(),
@@ -428,8 +435,14 @@ impl UIState {
             "--tja-list-file".into(),
             selected_file.display().to_string(),
         ];
+        args.push("--game-version".into());
+        args.push(ver.to_owned());
         let base = self.base.trim();
-        if !base.is_empty() {
+        // JP7/US7/ASIA62 with the default JP62 base path left in the
+        // field: omit the flag so the CLI resolves its version folder.
+        let default_jp62_base = exe_dir().join("switch_base_readassets");
+        let is_default_base = Path::new(base) == default_jp62_base.as_path();
+        if !base.is_empty() && !(ver != "JP62" && is_default_base) {
             args.push("--base-read-assets-dir".into());
             args.push(base.to_owned());
         }
@@ -1293,6 +1306,21 @@ impl TjaApp {
                         .iter()
                         .position(|k| i18n::tr(st.lang, k) == st.title_id_text);
                 }
+                ui.label("バージョン:");
+                let ver_selected = paths::GAME_VERSIONS[st.game_version_preset.min(3)];
+                egui::ComboBox::from_id_salt("gamever")
+                    .selected_text(ver_selected)
+                    .width(95.0)
+                    .show_ui(ui, |ui| {
+                        for (i, v) in paths::GAME_VERSIONS.iter().enumerate() {
+                            if ui
+                                .selectable_label(st.game_version_preset == i, *v)
+                                .clicked()
+                            {
+                                st.game_version_preset = i;
+                            }
+                        }
+                    });
             });
             // The WinForms Title ID combo is itself the text field;
             // egui combos are not editable, so the presets live on
@@ -1586,6 +1614,26 @@ mod tests {
         }
         let sd_pos = args.iter().position(|a| a == "--sync-to-sd").unwrap();
         assert_eq!(args[sd_pos + 1], "E:\\");
+    }
+
+    #[test]
+    fn game_version_args_and_base_omission() {
+        let mut s = state_with(4);
+        s.base = exe_dir().join("switch_base_readassets").display().to_string();
+        let args = s.build_cli_args(Path::new("list.txt"));
+        assert!(args.contains(&"--game-version".to_string()));
+        assert!(args.contains(&"JP62".to_string()));
+        assert!(args.contains(&"--base-read-assets-dir".to_string()));
+
+        s.game_version_preset = 2; // US7
+        let args = s.build_cli_args(Path::new("list.txt"));
+        assert!(args.contains(&"US7".to_string()));
+        assert!(!args.contains(&"--base-read-assets-dir".to_string()));
+
+        s.base = "C:\\custom".into();
+        let args = s.build_cli_args(Path::new("list.txt"));
+        assert!(args.contains(&"--base-read-assets-dir".to_string()));
+        assert!(args.contains(&"C:\\custom".to_string()));
     }
 
     #[test]

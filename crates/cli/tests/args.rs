@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use cli::args::{parse_args_from, Args};
+use cli::args::{parse_args_from, Args, GameVersion};
 
 fn parse(argv: &[&str]) -> Args {
     parse_args_from(argv.iter().copied())
@@ -97,6 +97,32 @@ fn keep_shin_ultramix_alias_and_switch_value_syntax() {
 
     let args = parse(&["tja-to-switch", "-SourceDir", "X", "-Reset:true"]);
     assert!(args.reset);
+}
+
+#[test]
+fn game_version_defaults_and_forms() {
+    let args = parse(&["tja-to-switch", "-SourceDir", "X"]);
+    assert_eq!(args.game_version, GameVersion::Jp62);
+    assert_eq!(args.game_version.base_dir_name(), "switch_base_readassets");
+
+    let args = parse(&["tja-to-switch", "-SourceDir", "X", "-GameVersion", "JP7"]);
+    assert_eq!(args.game_version, GameVersion::Jp7);
+    assert_eq!(args.game_version.base_dir_name(), "switch_base_readassets_jp7");
+
+    let args = parse(&["tja-to-switch", "--source-dir", "X", "--game-version", "us7"]);
+    assert_eq!(args.game_version, GameVersion::Us7);
+    assert_eq!(args.game_version.base_dir_name(), "switch_base_readassets_us7");
+
+    let args = parse(&["tja-to-switch", "-SourceDir", "X", "-GameVersion", "ASIA62"]);
+    assert_eq!(args.game_version, GameVersion::Asia62);
+    assert_eq!(
+        args.game_version.base_dir_name(),
+        "switch_base_readassets_asia62"
+    );
+
+    let err = parse_args_from(["tja-to-switch", "-SourceDir", "X", "-GameVersion", "JP9"])
+        .expect_err("unknown game version must fail");
+    assert!(err.to_string().contains("JP9") || err.to_string().contains("jp9"), "{err}");
 }
 
 #[test]

@@ -14,7 +14,47 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::error::Error as ClapError;
-use clap::{ArgAction, Parser};
+use clap::{ArgAction, Parser, ValueEnum};
+
+/// Target game version; selects the standalone base ReadAssets folder
+/// (`switch_base_readassets[_jp7|_us7|_asia62]`) next to the executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum GameVersion {
+    Jp62,
+    Jp7,
+    Us7,
+    Asia62,
+}
+
+impl GameVersion {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Jp62 => "JP62",
+            Self::Jp7 => "JP7",
+            Self::Us7 => "US7",
+            Self::Asia62 => "ASIA62",
+        }
+    }
+
+    pub fn base_dir_name(&self) -> &'static str {
+        match self {
+            Self::Jp62 => "switch_base_readassets",
+            Self::Jp7 => "switch_base_readassets_jp7",
+            Self::Us7 => "switch_base_readassets_us7",
+            Self::Asia62 => "switch_base_readassets_asia62",
+        }
+    }
+
+    pub fn is_jp62(&self) -> bool {
+        matches!(self, Self::Jp62)
+    }
+}
+
+impl std::fmt::Display for GameVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// All 25 parameters of `tja_to_switch.ps1:1-28`, with the same defaults.
 /// `source_dir` is required (Task 4 brief Step 1 pins a parse error when
@@ -56,6 +96,15 @@ pub struct Args {
         help = "Target title ID (16 hex digits)"
     )]
     pub title_id: String,
+    #[arg(
+        long = "game-version",
+        visible_alias = "GameVersion",
+        default_value = "jp62",
+        ignore_case = true,
+        value_name = "VERSION",
+        help = "Target game version for base ReadAssets selection (JP62/JP7/US7/ASIA62)"
+    )]
+    pub game_version: GameVersion,
     #[arg(
         long = "start-unique-id",
         visible_alias = "StartUniqueId",
@@ -207,6 +256,8 @@ const KNOWN_NAMES: &[&str] = &[
     "outputdir",
     "title-id",
     "titleid",
+    "game-version",
+    "gameversion",
     "start-unique-id",
     "startuniqueid",
     "max-unique-id",

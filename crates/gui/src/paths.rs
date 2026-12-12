@@ -47,6 +47,20 @@ fn desktop_dir() -> PathBuf {
     PathBuf::from("Desktop")
 }
 
+/// Selectable game versions (index = GUI preset). Mirrors the CLI's
+/// `-GameVersion` values and the PowerShell standalone base folders.
+pub const GAME_VERSIONS: [&str; 4] = ["JP62", "JP7", "US7", "ASIA62"];
+
+/// Standalone base folder name for a game version.
+pub fn version_base_dir_name(version: &str) -> &'static str {
+    match version {
+        "JP7" => "switch_base_readassets_jp7",
+        "US7" => "switch_base_readassets_us7",
+        "ASIA62" => "switch_base_readassets_asia62",
+        _ => "switch_base_readassets",
+    }
+}
+
 pub fn defaults(exe_dir: &Path) -> Defaults {
     let game_root = game_root_from(exe_dir);
     let custom_base = exe_dir.join("switch_base_readassets");

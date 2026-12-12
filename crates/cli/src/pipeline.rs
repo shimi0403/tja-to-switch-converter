@@ -23,7 +23,7 @@ use converter_core::slots::{allocate_with_initial_used, SlotError};
 use serde_json::{json, Map, Value};
 use unityfs::{read_bundle, write_bundle, BundleAsset, BundleData};
 
-use crate::args::Args;
+use crate::args::{Args, GameVersion};
 use crate::progress::Progress;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -223,21 +223,26 @@ fn find_musicdata_dir(dir: &Path, depth: u32) -> Option<PathBuf> {
 fn resolve_base_read_assets(
     candidate: Option<&Path>,
     exe: &Path,
+    version: GameVersion,
 ) -> Result<PathBuf, PipelineError> {
     let mut search: Vec<PathBuf> = Vec::new();
     if let Some(c) = candidate {
         search.push(c.to_path_buf());
     }
-    let custom = exe.join("switch_base_readassets");
+    let custom = exe.join(version.base_dir_name());
     if custom.is_dir() {
         search.push(custom);
     }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let desktop_shin = PathBuf::from(profile)
-            .join("Desktop")
-            .join("ShinUltramix-v8");
-        if desktop_shin.is_dir() {
-            search.push(desktop_shin);
+    // The ShinUltramix desktop fallback only carries JP62-era bundles;
+    // never silently use it for JP7/US7/ASIA62.
+    if version.is_jp62() {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let desktop_shin = PathBuf::from(profile)
+                .join("Desktop")
+                .join("ShinUltramix-v8");
+            if desktop_shin.is_dir() {
+                search.push(desktop_shin);
+            }
         }
     }
     for p in &search {
@@ -268,6 +273,14 @@ fn resolve_base_read_assets(
             }
             return Ok(found);
         }
+    }
+    if !version.is_jp62() {
+        return Err(PipelineError::MissingBaseReadAssets(format!(
+            "{} base ReadAssets not found. Place {} readassets in '{}' folder next to this script, or specify -BaseReadAssetsDir.",
+            version.as_str(),
+            version.as_str(),
+            version.base_dir_name()
+        )));
     }
     Err(PipelineError::MissingBaseReadAssets(
         "Base ReadAssets directory containing musicdata.unity3d was not found. \
@@ -1648,7 +1661,8 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     let output_dir = opt_path(&args.output_dir)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| exe.join("switch_output"));
-    let base_read_assets = resolve_base_read_assets(opt_path(&args.base_read_assets_dir), &exe)?;
+    let base_read_assets =
+        resolve_base_read_assets(opt_path(&args.base_read_assets_dir), &exe, args.game_version)?;
     let game_root = discover_game_root();
     let steam_read_assets = game_root
         .join("Taiko no Tatsujin Rhythm Festival_Data")
@@ -1663,6 +1677,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     println!("Base ReadAssets Dir: {}", base_read_assets.display());
     println!("Output Root Dir    : {}", output_dir.display());
     println!("Title ID           : {}", args.title_id);
+    println!("Game Version       : {}", args.game_version);
     println!(
         "Cache Slots        : SDCache.{:04}.. (Max {} MB/slot)",
         args.start_cache_slot, args.max_slot_mb
@@ -1963,7 +1978,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     }
 
     // --- cache clean standalone base (tja_to_switch.ps1:460-479) ---
-    let custom_base = exe.join("switch_base_readassets");
+    let custom_base = exe.join(args.game_version.base_dir_name());
     if !use_existing_out
         && !args.keep_external_songs
         && (need_base_refresh || !custom_base.join("musicdata.unity3d").is_file())
