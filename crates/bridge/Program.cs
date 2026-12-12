@@ -387,8 +387,16 @@ public static class Program
         try { Console.InputEncoding = new UTF8Encoding(false); } catch { }
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
 
+        // Game DLLs write diagnostics to Console.Out (e.g. tja2fumen's
+        // "SCOREINIT split: ..." lines), which would corrupt the
+        // NDJSON protocol. Keep the captured stdout writer for the
+        // protocol and redirect Console.Out to stderr for everything
+        // the loaded assemblies print.
+        TextWriter protocolOut = Console.Out;
+        Console.SetOut(Console.Error);
+
         var binder = new GameBinder(cliRoot);
-        return BridgeProtocol.Run(Console.In, Console.Out, binder);
+        return BridgeProtocol.Run(Console.In, protocolOut, binder);
     }
 }
 
