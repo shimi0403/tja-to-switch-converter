@@ -1,4 +1,4 @@
-//! Release builds launch as a windowed app (double-clicking the exe
+﻿//! Release builds launch as a windowed app (double-clicking the exe
 //! shows no console window). Debug builds keep the console so
 //! `-TestMode` output stays visible when run from a terminal.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -88,6 +88,88 @@ fn parse_args() -> (Lang, bool) {
     (lang, test_mode)
 }
 
+/// Digital Agency design-system tokens (design.digital.go.jp):
+/// primary blue, near-black text on white, neutral grays with 3:1+
+/// non-text contrast, yellow/black focus indicator, 4px corners,
+/// generous spacing. Applied once at startup — setting visuals
+/// every frame (as the old `update` did) forces constant style
+/// invalidation and visible flicker.
+#[allow(clippy::field_reassign_with_default)]
+fn apply_digital_agency_style(ctx: &egui::Context) {
+    use egui::{Color32, CornerRadius, Stroke};
+
+    const PRIMARY: Color32 = Color32::from_rgb(0x00, 0x18, 0xA8);
+    const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x1F, 0x3C, 0xAA);
+    const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+    const BORDER: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+    const FAINT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
+    const FOCUS: Color32 = Color32::from_rgb(0xFF, 0xD9, 0x00);
+
+    fn widget(
+        bg_fill: Color32,
+        bg_stroke: Stroke,
+        fg: Color32,
+        corner_radius: CornerRadius,
+    ) -> egui::style::WidgetVisuals {
+        egui::style::WidgetVisuals {
+            bg_fill,
+            weak_bg_fill: Color32::TRANSPARENT,
+            bg_stroke,
+            fg_stroke: Stroke::new(1.0_f32, fg),
+            corner_radius,
+            expansion: 0.0,
+        }
+    }
+
+    let r = CornerRadius::same(4);
+    let mut visuals = egui::Visuals::light();
+    visuals.override_text_color = Some(TEXT);
+    visuals.panel_fill = Color32::WHITE;
+    visuals.window_fill = Color32::WHITE;
+    visuals.extreme_bg_color = FAINT;
+    visuals.faint_bg_color = Color32::from_rgb(0xF7, 0xF7, 0xF7);
+    visuals.code_bg_color = FAINT;
+    visuals.hyperlink_color = PRIMARY;
+    visuals.warn_fg_color = Color32::from_rgb(0xB5, 0x47, 0x08);
+    visuals.error_fg_color = Color32::from_rgb(0xB4, 0x23, 0x18);
+    visuals.selection.bg_fill = PRIMARY;
+    visuals.selection.stroke = Stroke::new(2.0_f32, FOCUS);
+    visuals.widgets.noninteractive = widget(
+        Color32::TRANSPARENT,
+        Stroke::new(1.0_f32, Color32::from_rgb(0xBF, 0xBF, 0xBF)),
+        TEXT,
+        r,
+    );
+    visuals.widgets.inactive = widget(Color32::WHITE, Stroke::new(1.0_f32, BORDER), TEXT, r);
+    visuals.widgets.hovered = widget(
+        Color32::from_rgb(0xE6, 0xEB, 0xFF),
+        Stroke::new(1.0_f32, PRIMARY),
+        TEXT,
+        r,
+    );
+    visuals.widgets.active = widget(
+        PRIMARY_HOVER,
+        Stroke::new(1.0_f32, PRIMARY_HOVER),
+        Color32::WHITE,
+        r,
+    );
+    visuals.widgets.open = widget(
+        Color32::from_rgb(0xE6, 0xEB, 0xFF),
+        Stroke::new(1.0_f32, PRIMARY),
+        TEXT,
+        r,
+    );
+
+    let mut style = egui::Style::default();
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(14.0, 7.0);
+    style.spacing.window_margin = egui::Margin::same(12);
+    style.spacing.indent = 16.0;
+    style.spacing.interact_size = egui::vec2(40.0, 24.0);
+    ctx.set_style(style);
+}
+
 fn main() {
     let (lang, test_mode) = parse_args();
     let title = i18n::tr(lang, "FormTitle").to_owned();
@@ -102,6 +184,7 @@ fn main() {
         "tja-to-switch-gui",
         options,
         Box::new(move |cc| {
+            apply_digital_agency_style(&cc.egui_ctx);
             let font_path = setup_japanese_font(&cc.egui_ctx);
             match &font_path {
                 Some(p) => println!("GUI Japanese font: {}", p.display()),

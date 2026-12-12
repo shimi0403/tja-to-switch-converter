@@ -1,4 +1,4 @@
-﻿//! egui application ported from the WinForms layout of
+//! egui application ported from the WinForms layout of
 //! `tja_to_switch_gui.ps1` (layout lines 111-472).
 //!
 //! The GUI persists no settings (the WinForms GUI keeps only
@@ -103,6 +103,11 @@ pub struct UIState {
     pub title_id_text: String,
     pub title_id_preset: Option<usize>,
     pub log_lines: Vec<String>,
+    /// Joined log text cache, keyed by `log_version`. Rebuilding one
+    /// label per line every frame (up to 10k clones + layouts at
+    /// 10fps while converting) was a visible flicker source.
+    log_version: u64,
+    log_cache: (u64, String),
     status: Status,
     progress_cur: u32,
     progress_tot: u32,
@@ -166,6 +171,8 @@ impl UIState {
             title_id_text: i18n::tr(lang, TID_KEYS[0]).to_owned(),
             title_id_preset: Some(0),
             log_lines: Vec::new(),
+            log_version: 0,
+            log_cache: (0, String::new()),
             status: Status::Idle,
             progress_cur: 0,
             progress_tot: 0,
@@ -186,6 +193,15 @@ impl UIState {
             let excess = self.log_lines.len() - MAX_LOG_LINES;
             self.log_lines.drain(..excess);
         }
+        self.log_version += 1;
+    }
+
+    /// Joined log text for rendering, rebuilt only when lines changed.
+    fn log_text(&mut self) -> &str {
+        if self.log_cache.0 != self.log_version {
+            self.log_cache = (self.log_version, self.log_lines.join("\n"));
+        }
+        &self.log_cache.1
     }
 
     pub fn load_tja_list(&mut self) {
@@ -478,6 +494,7 @@ impl UIState {
         drop(tx);
 
         self.log_lines.clear();
+        self.log_version += 1;
         self.progress_cur = 0;
         self.progress_tot = self.checked.len().max(1) as u32;
         self.status = Status::Starting;
@@ -927,7 +944,8 @@ impl TjaApp {
 
 impl eframe::App for TjaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(egui::Visuals::light());
+        // Visuals/style are set once at startup (main.rs). Setting
+        // them every frame forced constant invalidation = flicker.
         self.state.poll_child();
         if self.state.child.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -941,12 +959,17 @@ impl eframe::App for TjaApp {
             return;
         }
 
-        let screen_height = ctx.screen_rect().height();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.paths_ui(ui);
-            self.songs_ui(ui, screen_height);
+        // Bottom sections are reserved first so the song list gets
+        // exactly the remaining height at any window size (the old
+        // screen_height-minus-magic-number sizing clipped the run
+        // button and log once spacing grew).
+        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             self.options_ui(ui, ctx);
             self.bottom_ui(ui);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.paths_ui(ui);
+            self.songs_ui(ui);
         });
         self.modal_ui(ctx);
     }
@@ -1072,7 +1095,7 @@ impl TjaApp {
         }
     }
 
-    fn songs_ui(&mut self, ui: &mut egui::Ui, screen_height: f32) {
+    fn songs_ui(&mut self, ui: &mut egui::Ui) {
         self.state.prune_excluded_checked();
         let mut reload = false;
         let mut check_all = false;
@@ -1153,11 +1176,9 @@ impl TjaApp {
                 ui.label(self.state.tr("ColPath").to_owned());
             });
 
-            // Stretch the song list over the height left after the
-            // fixed sections (paths, search/genre/headers, options,
-            // run row, log ≈ 500px), like the anchored WinForms
-            // panels absorb window resizing into the song group.
-            let list_height = (screen_height - 500.0).clamp(60.0, 2000.0);
+            // The bottom panel is reserved first (see update), so
+            // whatever height remains here belongs to the song list.
+            let list_height = (ui.available_height() - 8.0).max(60.0);
             egui::ScrollArea::vertical()
                 .id_salt("songs")
                 .max_height(list_height)
@@ -1321,7 +1342,7 @@ impl TjaApp {
             let run_btn = egui::Button::new(
                 RichText::new(self.state.tr("BtnRun").to_owned()).color(Color32::WHITE),
             )
-            .fill(Color32::from_rgb(0, 120, 215));
+            .fill(Color32::from_rgb(0x00, 0x18, 0xA8));
             if ui.add_enabled(!running, run_btn).clicked() {
                 run = true;
             }
@@ -1354,7 +1375,7 @@ impl TjaApp {
                     rect.min,
                     egui::vec2(rect.width() * frac, rect.height()),
                 );
-                painter.rect_filled(fill_rect, 3.0, Color32::from_rgb(0, 120, 215));
+                painter.rect_filled(fill_rect, 3.0, Color32::from_rgb(0x00, 0x18, 0xA8));
             }
             painter.rect_stroke(
                 rect,
@@ -1365,10 +1386,19 @@ impl TjaApp {
             ui.label(self.state.status_text());
         });
 
-        // Log view: dark panel (#181818) with light monospace text,
-        // mirroring the WinForms log box.
+        // Log view: light neutral panel with dark monospace text
+        // (Digital Agency neutral palette). One cached label, not a
+        // widget per line — rebuilding up to 10k labels + string
+        // clones at 10fps while converting caused flicker.
+        let log_text = self.state.log_text().to_owned();
         egui::Frame::new()
-            .fill(Color32::from_rgb(24, 24, 24))
+            .fill(Color32::from_rgb(0xF2, 0xF2, 0xF2))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                Color32::from_rgb(0x8A, 0x8A, 0x8A),
+            ))
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(8.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("log")
@@ -1376,13 +1406,11 @@ impl TjaApp {
                     .auto_shrink([false, true])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for line in &self.state.log_lines {
-                            ui.label(
-                                RichText::new(line.clone())
-                                    .color(Color32::from_gray(220))
-                                    .monospace(),
-                            );
-                        }
+                        ui.label(
+                            RichText::new(log_text)
+                                .color(Color32::from_rgb(0x1A, 0x1A, 0x1A))
+                                .monospace(),
+                        );
                     });
             });
 
