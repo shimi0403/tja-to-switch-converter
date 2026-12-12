@@ -111,8 +111,8 @@ if (Test-Path $tekaDll) {
 # Form layout
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "TJA -> Switch (ドンダフルフェスティバル) 変換ツール - By shimi"
-$form.Size = New-Object System.Drawing.Size(940, 800)
-$form.MinimumSize = New-Object System.Drawing.Size(860, 700)
+$form.Size = New-Object System.Drawing.Size(940, 840)
+$form.MinimumSize = New-Object System.Drawing.Size(940, 700)
 $form.StartPosition = "CenterScreen"
 $form.Font = New-Object System.Drawing.Font("Meiryo UI", 9)
 
@@ -183,10 +183,10 @@ function Browse-Folder($targetCtrl, $desc) {
     $dlg.Dispose()
 }
 
-$rowSource.Button.Add_Click({ Browse-Folder $rowSource.Input "TJA曲フォルダを選択"; Load-TjaList })
-$rowBase.Button.Add_Click({ Browse-Folder $rowBase.Input "ベース readassets (musicdata.unity3d) を含むフォルダを選択" })
-$rowOutput.Button.Add_Click({ Browse-Folder $rowOutput.Input "出力先ルートフォルダを選択" })
-$rowSD.Button.Add_Click({ Populate-Drives; Browse-Folder $rowSD.Input "Switch SDカードのルート (例: E:\) を選択" })
+$rowSource.Button.Add_Click({ Browse-Folder $rowSource.Input (Tr "BrowseSource"); Load-TjaList })
+$rowBase.Button.Add_Click({ Browse-Folder $rowBase.Input (Tr "BrowseBase") })
+$rowOutput.Button.Add_Click({ Browse-Folder $rowOutput.Input (Tr "BrowseOutput") })
+$rowSD.Button.Add_Click({ Populate-Drives; Browse-Folder $rowSD.Input (Tr "BrowseSD") })
 
 # --- Middle Panel: Song List ---
 $grpSongs = New-Object System.Windows.Forms.GroupBox
@@ -199,12 +199,12 @@ $form.Controls.Add($grpSongs)
 $lblSearch = New-Object System.Windows.Forms.Label
 $lblSearch.Text = "検索:"
 $lblSearch.Location = New-Object System.Drawing.Point(10, 25)
-$lblSearch.Size = New-Object System.Drawing.Size(40, 20)
+$lblSearch.Size = New-Object System.Drawing.Size(55, 20)
 $grpSongs.Controls.Add($lblSearch)
 
 $txtSearch = New-Object System.Windows.Forms.TextBox
-$txtSearch.Location = New-Object System.Drawing.Point(52, 22)
-$txtSearch.Size = New-Object System.Drawing.Size(270, 23)
+$txtSearch.Location = New-Object System.Drawing.Point(70, 22)
+$txtSearch.Size = New-Object System.Drawing.Size(255, 23)
 $grpSongs.Controls.Add($txtSearch)
 
 $btnReload = New-Object System.Windows.Forms.Button
@@ -228,13 +228,13 @@ $grpSongs.Controls.Add($btnUncheckAll)
 $btnSelectUnconverted = New-Object System.Windows.Forms.Button
 $btnSelectUnconverted.Text = "未変換のみ選択"
 $btnSelectUnconverted.Location = New-Object System.Drawing.Point(604, 21)
-$btnSelectUnconverted.Size = New-Object System.Drawing.Size(115, 25)
+$btnSelectUnconverted.Size = New-Object System.Drawing.Size(130, 25)
 $grpSongs.Controls.Add($btnSelectUnconverted)
 
 $lblCount = New-Object System.Windows.Forms.Label
 $lblCount.Text = "選択: 0 / 0 曲"
-$lblCount.Location = New-Object System.Drawing.Point(728, 25)
-$lblCount.Size = New-Object System.Drawing.Size(162, 20)
+$lblCount.Location = New-Object System.Drawing.Point(740, 25)
+$lblCount.Size = New-Object System.Drawing.Size(150, 20)
 $lblCount.TextAlign = "MiddleRight"
 $lblCount.Anchor = "Top, Right"
 $grpSongs.Controls.Add($lblCount)
@@ -265,14 +265,14 @@ $grpSongs.Controls.Add($lvSongs)
 $grpOpts = New-Object System.Windows.Forms.GroupBox
 $grpOpts.Text = "shimix 変換オプション (完全独立キャッシュ方式 / UnityFS + 自動4GB分割)"
 $grpOpts.Location = New-Object System.Drawing.Point(12, 447)
-$grpOpts.Size = New-Object System.Drawing.Size(900, 128)
+$grpOpts.Size = New-Object System.Drawing.Size(900, 150)
 $grpOpts.Anchor = "Bottom, Left, Right"
 $form.Controls.Add($grpOpts)
 
 $lblTid = New-Object System.Windows.Forms.Label
 $lblTid.Text = "Title ID:"
-$lblTid.Location = New-Object System.Drawing.Point(12, 24)
-$lblTid.Size = New-Object System.Drawing.Size(55, 20)
+$lblTid.Location = New-Object System.Drawing.Point(14, 24)
+$lblTid.Size = New-Object System.Drawing.Size(80, 20)
 $grpOpts.Controls.Add($lblTid)
 
 $cmbTid = New-Object System.Windows.Forms.ComboBox
@@ -281,119 +281,119 @@ $cmbTid.DropDownStyle = "DropDown"
 [void]$cmbTid.Items.Add("01006B0016AD6000 (US/EU 北米・欧州版)")
 [void]$cmbTid.Items.Add("01002460135A4000 (ASIA アジア版)")
 $cmbTid.Text = $defaultTitleIdItem
-$cmbTid.Location = New-Object System.Drawing.Point(70, 21)
-$cmbTid.Size = New-Object System.Drawing.Size(260, 23)
+$cmbTid.Location = New-Object System.Drawing.Point(98, 21)
+$cmbTid.Size = New-Object System.Drawing.Size(250, 23)
 $grpOpts.Controls.Add($cmbTid)
 
 $chkSkipPreview = New-Object System.Windows.Forms.CheckBox
 $chkSkipPreview.Text = "プレビュー音源を省略 (高速)"
 $chkSkipPreview.Checked = $false
-$chkSkipPreview.Location = New-Object System.Drawing.Point(345, 22)
-$chkSkipPreview.Size = New-Object System.Drawing.Size(195, 22)
+$chkSkipPreview.Location = New-Object System.Drawing.Point(360, 22)
+$chkSkipPreview.Size = New-Object System.Drawing.Size(190, 22)
 $grpOpts.Controls.Add($chkSkipPreview)
 
 $chkForce = New-Object System.Windows.Forms.CheckBox
 $chkForce.Text = "強制再変換 (-Force)"
 $chkForce.Checked = $false
-$chkForce.Location = New-Object System.Drawing.Point(550, 22)
-$chkForce.Size = New-Object System.Drawing.Size(155, 22)
+$chkForce.Location = New-Object System.Drawing.Point(558, 22)
+$chkForce.Size = New-Object System.Drawing.Size(150, 22)
 $grpOpts.Controls.Add($chkForce)
 
 $chkReset = New-Object System.Windows.Forms.CheckBox
 $chkReset.Text = "出力DBを初期化 (-Reset)"
 $chkReset.Checked = $false
-$chkReset.Location = New-Object System.Drawing.Point(710, 22)
-$chkReset.Size = New-Object System.Drawing.Size(180, 22)
+$chkReset.Location = New-Object System.Drawing.Point(716, 22)
+$chkReset.Size = New-Object System.Drawing.Size(175, 22)
 $grpOpts.Controls.Add($chkReset)
 
 $lblStartSlot = New-Object System.Windows.Forms.Label
 $lblStartSlot.Text = "開始スロット:"
-$lblStartSlot.Location = New-Object System.Drawing.Point(12, 53)
-$lblStartSlot.Size = New-Object System.Drawing.Size(82, 20)
+$lblStartSlot.Location = New-Object System.Drawing.Point(14, 53)
+$lblStartSlot.Size = New-Object System.Drawing.Size(80, 20)
 $grpOpts.Controls.Add($lblStartSlot)
 
 $numStartSlot = New-Object System.Windows.Forms.NumericUpDown
 $numStartSlot.Minimum = 1
 $numStartSlot.Maximum = 98
 $numStartSlot.Value = 1
-$numStartSlot.Location = New-Object System.Drawing.Point(96, 50)
+$numStartSlot.Location = New-Object System.Drawing.Point(98, 50)
 $numStartSlot.Size = New-Object System.Drawing.Size(55, 23)
 $grpOpts.Controls.Add($numStartSlot)
 
 $lblMaxSlotMB = New-Object System.Windows.Forms.Label
 $lblMaxSlotMB.Text = "スロット上限(MB):"
-$lblMaxSlotMB.Location = New-Object System.Drawing.Point(165, 53)
-$lblMaxSlotMB.Size = New-Object System.Drawing.Size(105, 20)
+$lblMaxSlotMB.Location = New-Object System.Drawing.Point(175, 53)
+$lblMaxSlotMB.Size = New-Object System.Drawing.Size(100, 20)
 $grpOpts.Controls.Add($lblMaxSlotMB)
 
 $numMaxSlotMB = New-Object System.Windows.Forms.NumericUpDown
 $numMaxSlotMB.Minimum = 1
 $numMaxSlotMB.Maximum = 3900
 $numMaxSlotMB.Value = 3800
-$numMaxSlotMB.Location = New-Object System.Drawing.Point(274, 50)
+$numMaxSlotMB.Location = New-Object System.Drawing.Point(280, 50)
 $numMaxSlotMB.Size = New-Object System.Drawing.Size(65, 23)
 $grpOpts.Controls.Add($numMaxSlotMB)
 
 $lblStartUid = New-Object System.Windows.Forms.Label
 $lblStartUid.Text = "開始UniqueId:"
-$lblStartUid.Location = New-Object System.Drawing.Point(355, 53)
-$lblStartUid.Size = New-Object System.Drawing.Size(90, 20)
+$lblStartUid.Location = New-Object System.Drawing.Point(360, 53)
+$lblStartUid.Size = New-Object System.Drawing.Size(85, 20)
 $grpOpts.Controls.Add($lblStartUid)
 
 $numStartUid = New-Object System.Windows.Forms.NumericUpDown
 $numStartUid.Minimum = 0
 $numStartUid.Maximum = 99999
 $numStartUid.Value = 0
-$numStartUid.Location = New-Object System.Drawing.Point(448, 50)
+$numStartUid.Location = New-Object System.Drawing.Point(450, 50)
 $numStartUid.Size = New-Object System.Drawing.Size(72, 23)
 $grpOpts.Controls.Add($numStartUid)
 
 $lblMaxUid = New-Object System.Windows.Forms.Label
 $lblMaxUid.Text = "上限UniqueId:"
 $lblMaxUid.Location = New-Object System.Drawing.Point(535, 53)
-$lblMaxUid.Size = New-Object System.Drawing.Size(90, 20)
+$lblMaxUid.Size = New-Object System.Drawing.Size(85, 20)
 $grpOpts.Controls.Add($lblMaxUid)
 
 $numMaxUid = New-Object System.Windows.Forms.NumericUpDown
 $numMaxUid.Minimum = 1
 $numMaxUid.Maximum = 99999
 $numMaxUid.Value = 9999
-$numMaxUid.Location = New-Object System.Drawing.Point(628, 50)
+$numMaxUid.Location = New-Object System.Drawing.Point(625, 50)
 $numMaxUid.Size = New-Object System.Drawing.Size(72, 23)
 $grpOpts.Controls.Add($numMaxUid)
 
 $lblParallel = New-Object System.Windows.Forms.Label
 $lblParallel.Text = "並列数:"
-$lblParallel.Location = New-Object System.Drawing.Point(714, 53)
-$lblParallel.Size = New-Object System.Drawing.Size(48, 20)
+$lblParallel.Location = New-Object System.Drawing.Point(715, 53)
+$lblParallel.Size = New-Object System.Drawing.Size(62, 20)
 $grpOpts.Controls.Add($lblParallel)
 
 $numParallel = New-Object System.Windows.Forms.NumericUpDown
 $numParallel.Minimum = 1
 $numParallel.Maximum = [Math]::Max(1, [Environment]::ProcessorCount)
 $numParallel.Value = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, 12))
-$numParallel.Location = New-Object System.Drawing.Point(765, 50)
+$numParallel.Location = New-Object System.Drawing.Point(782, 50)
 $numParallel.Size = New-Object System.Drawing.Size(55, 23)
 $grpOpts.Controls.Add($numParallel)
 
 $chkSkipDuplicates = New-Object System.Windows.Forms.CheckBox
 $chkSkipDuplicates.Text = "重複曲をスキップ (既存/同名)"
 $chkSkipDuplicates.Checked = $true
-$chkSkipDuplicates.Location = New-Object System.Drawing.Point(12, 78)
-$chkSkipDuplicates.Size = New-Object System.Drawing.Size(220, 22)
+$chkSkipDuplicates.Location = New-Object System.Drawing.Point(14, 78)
+$chkSkipDuplicates.Size = New-Object System.Drawing.Size(230, 22)
 $grpOpts.Controls.Add($chkSkipDuplicates)
 
 $chkExcludeNonStd = New-Object System.Windows.Forms.CheckBox
 $chkExcludeNonStd.Text = "道場・タワー・ジャンル不明を除外"
 $chkExcludeNonStd.Checked = $true
-$chkExcludeNonStd.Location = New-Object System.Drawing.Point(245, 78)
-$chkExcludeNonStd.Size = New-Object System.Drawing.Size(250, 22)
+$chkExcludeNonStd.Location = New-Object System.Drawing.Point(255, 78)
+$chkExcludeNonStd.Size = New-Object System.Drawing.Size(260, 22)
 $grpOpts.Controls.Add($chkExcludeNonStd)
 
 $lblLang = New-Object System.Windows.Forms.Label
 $lblLang.Text = "言語 / Lang:"
-$lblLang.Location = New-Object System.Drawing.Point(515, 80)
-$lblLang.Size = New-Object System.Drawing.Size(85, 20)
+$lblLang.Location = New-Object System.Drawing.Point(535, 80)
+$lblLang.Size = New-Object System.Drawing.Size(70, 20)
 $grpOpts.Controls.Add($lblLang)
 
 $cmbLang = New-Object System.Windows.Forms.ComboBox
@@ -401,14 +401,14 @@ $cmbLang.DropDownStyle = "DropDownList"
 [void]$cmbLang.Items.Add("日本語")
 [void]$cmbLang.Items.Add("English")
 $cmbLang.SelectedIndex = if ($Lang -eq "en") { 1 } else { 0 }
-$cmbLang.Location = New-Object System.Drawing.Point(604, 77)
-$cmbLang.Size = New-Object System.Drawing.Size(105, 23)
+$cmbLang.Location = New-Object System.Drawing.Point(610, 77)
+$cmbLang.Size = New-Object System.Drawing.Size(110, 23)
 $grpOpts.Controls.Add($cmbLang)
 
 $lblNote = New-Object System.Windows.Forms.Label
 $lblNote.Text = "※ shimix 完全独立モード (By shimi): 本編曲＋選択TJAのみ出力し、3,800MBごとに SDCache.0001〜0098 へ自動分割します。"
 $lblNote.ForeColor = [System.Drawing.Color]::DimGray
-$lblNote.Location = New-Object System.Drawing.Point(12, 103)
+$lblNote.Location = New-Object System.Drawing.Point(14, 120)
 $lblNote.Size = New-Object System.Drawing.Size(875, 20)
 $lblNote.Anchor = "Top, Left, Right"
 $grpOpts.Controls.Add($lblNote)
@@ -419,7 +419,7 @@ $btnRun.Text = "変換を実行"
 $btnRun.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
 $btnRun.ForeColor = [System.Drawing.Color]::White
 $btnRun.FlatStyle = "Flat"
-$btnRun.Location = New-Object System.Drawing.Point(12, 582)
+$btnRun.Location = New-Object System.Drawing.Point(12, 607)
 $btnRun.Size = New-Object System.Drawing.Size(115, 30)
 $btnRun.Anchor = "Bottom, Left"
 $form.Controls.Add($btnRun)
@@ -427,34 +427,34 @@ $form.Controls.Add($btnRun)
 $btnStop = New-Object System.Windows.Forms.Button
 $btnStop.Text = "中止"
 $btnStop.Enabled = $false
-$btnStop.Location = New-Object System.Drawing.Point(133, 582)
+$btnStop.Location = New-Object System.Drawing.Point(133, 607)
 $btnStop.Size = New-Object System.Drawing.Size(65, 30)
 $btnStop.Anchor = "Bottom, Left"
 $form.Controls.Add($btnStop)
 
 $btnOpenOut = New-Object System.Windows.Forms.Button
 $btnOpenOut.Text = "出力フォルダを開く"
-$btnOpenOut.Location = New-Object System.Drawing.Point(205, 582)
+$btnOpenOut.Location = New-Object System.Drawing.Point(205, 607)
 $btnOpenOut.Size = New-Object System.Drawing.Size(128, 30)
 $btnOpenOut.Anchor = "Bottom, Left"
 $form.Controls.Add($btnOpenOut)
 
 $btnOpenCache = New-Object System.Windows.Forms.Button
 $btnOpenCache.Text = "キャッシュを開く"
-$btnOpenCache.Location = New-Object System.Drawing.Point(340, 582)
+$btnOpenCache.Location = New-Object System.Drawing.Point(340, 607)
 $btnOpenCache.Size = New-Object System.Drawing.Size(118, 30)
 $btnOpenCache.Anchor = "Bottom, Left"
 $form.Controls.Add($btnOpenCache)
 
 $progressBar = New-Object System.Windows.Forms.ProgressBar
-$progressBar.Location = New-Object System.Drawing.Point(466, 585)
+$progressBar.Location = New-Object System.Drawing.Point(466, 610)
 $progressBar.Size = New-Object System.Drawing.Size(284, 24)
 $progressBar.Anchor = "Bottom, Left, Right"
 $form.Controls.Add($progressBar)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Text = "待機中"
-$lblStatus.Location = New-Object System.Drawing.Point(758, 587)
+$lblStatus.Location = New-Object System.Drawing.Point(758, 612)
 $lblStatus.Size = New-Object System.Drawing.Size(154, 20)
 $lblStatus.Anchor = "Bottom, Right"
 $form.Controls.Add($lblStatus)
@@ -466,7 +466,7 @@ $txtLog.ScrollBars = "Vertical"
 $txtLog.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24)
 $txtLog.ForeColor = [System.Drawing.Color]::Gainsboro
 $txtLog.Font = New-Object System.Drawing.Font("Consolas", 9)
-$txtLog.Location = New-Object System.Drawing.Point(12, 618)
+$txtLog.Location = New-Object System.Drawing.Point(12, 643)
 $txtLog.Size = New-Object System.Drawing.Size(900, 130)
 $txtLog.Anchor = "Bottom, Left, Right"
 $form.Controls.Add($txtLog)
@@ -484,15 +484,20 @@ $script:genreTip = $null
 $script:runner = New-Object AsyncProcessRunner
 $script:selectedTmpFile = Join-Path $env:TEMP "tja_switch_selected.txt"
 $script:currentLang = if ($Lang -eq "en") { "en" } else { "ja" }
+$script:isApplyingLang = $false
+$script:statusState = "idle"
+$script:statusCur = 0
+$script:statusTot = 0
+$script:statusExitCode = 0
 
 $script:i18n = @{
     ja = @{
-        FormTitle      = "shimix - TJA -> Switch (ドンダフルフェスティバル) 変換ツール - By shimi"
+        FormTitle      = "ドンダフルフェスティバル 譜面変換ツール"
         GrpPaths       = "パス設定"
-        LblSource      = "TJA曲フォルダ:"
-        LblBase        = "ベース ReadAssets:"
-        LblOutput      = "出力先ルート:"
-        LblSD          = "SDカード同期先(任意):"
+        LblSource      = "譜面フォルダ:"
+        LblBase        = "ベースアセット:"
+        LblOutput      = "出力先:"
+        LblSD          = "SDカード同期先 (任意):"
         Browse         = "参照..."
         GrpSongs       = "変換する曲を選択"
         LblSearch      = "検索:"
@@ -500,22 +505,22 @@ $script:i18n = @{
         CheckAll       = "表示分を全選択"
         UncheckAll     = "全解除"
         SelectUnconv   = "未変換のみ選択"
-        ColTitle       = "曲名 (タイトル)"
+        ColTitle       = "曲名"
         ColGenre       = "ジャンル / 親フォルダ"
         ColPath        = "ファイルパス"
-        GrpOpts        = "shimix 変換オプション (完全独立キャッシュ方式 / UnityFS + 自動4GB分割)"
-        LblTid         = "Title ID:"
+        GrpOpts        = "変換オプション (独立キャッシュ方式 / 4ギガバイト自動分割)"
+        LblTid         = "タイトルID:"
         SkipPreview    = "プレビュー音源を省略 (高速)"
-        Force          = "強制再変換 (-Force)"
-        Reset          = "出力DBを初期化 (-Reset)"
+        Force          = "強制再変換"
+        Reset          = "出力データベースを初期化"
         LblStartSlot   = "開始スロット:"
-        LblMaxSlotMB   = "スロット上限(MB):"
-        LblStartUid    = "開始UniqueId:"
-        LblMaxUid      = "上限UniqueId:"
+        LblMaxSlotMB   = "スロット上限:"
+        LblStartUid    = "開始ID:"
+        LblMaxUid      = "上限ID:"
         LblParallel    = "並列数:"
         SkipDuplicates = "重複曲をスキップ (既存/同名)"
         ExcludeNonStd  = "道場・タワー・ジャンル不明を除外"
-        Note           = "※ shimix 完全独立モード (By shimi): 本編曲＋選択TJAのみ出力し、3,800MBごとに SDCache.0001〜0098 へ自動分割します。"
+        Note           = "※ 独立モード: 本編曲と選択した譜面のみ出力し、3,800メガバイトごとにキャッシュファイルへ自動分割します。"
         BtnRun         = "変換を実行"
         BtnStop        = "中止"
         BtnOpenOut     = "出力フォルダを開く"
@@ -523,6 +528,7 @@ $script:i18n = @{
         StatusIdle     = "待機中"
         StatusStarting = "変換開始..."
         StatusDone     = "完了"
+        StatusCodeFmt  = "完了 (コード: {0})"
         StatusSongs    = "曲"
         CountFmt       = "選択: {0} / {1} 曲"
         WarnNoSong     = "変換する曲を1つ以上チェックしてください。"
@@ -530,18 +536,23 @@ $script:i18n = @{
         InfoTitle      = "情報"
         NoOutDir       = "出力フォルダがまだ作成されていません: {0}"
         NoCacheDir     = "キャッシュフォルダがまだ作成されていません: {0}"
-        LogLoaded      = "[INFO] {0} 件の .tja を読み込みました。"
-        LogUnconv      = "[INFO] 未変換の曲 ({0} 曲) を選択しました。（同名重複曲は変換実行時に自動スキップされます）"
-        LogDoneOk      = "=== 変換が正常終了しました ==="
-        LogDoneCode    = "=== 処理が終了しました (ExitCode: {0}) ==="
-        LogStopped     = "[INFO] ユーザーにより中止されました。"
+        LblLang        = "言語:"
+        LangJa         = "日本語"
+        LangEn         = "英語"
+        TidJp          = "0100BCA0135A0000 (日本版)"
+        TidUsEu        = "01006B0016AD6000 (北米・欧州版)"
+        TidAsia        = "01002460135A4000 (アジア版)"
+        BrowseSource   = "譜面フォルダを選択"
+        BrowseBase     = "ベースアセットを含むフォルダを選択"
+        BrowseOutput   = "出力先フォルダを選択"
+        BrowseSD       = "SDカードのルート (例: E:\) を選択"
     }
     en = @{
         FormTitle      = "shimix - TJA -> Switch (Rhythm Festival) Converter - By shimi"
         GrpPaths       = "Path Settings"
         LblSource      = "TJA Songs Folder:"
-        LblBase        = "Base ReadAssets:"
-        LblOutput      = "Output Root Folder:"
+        LblBase        = "Base Assets:"
+        LblOutput      = "Output Folder:"
         LblSD          = "SD Sync Drive (Opt):"
         Browse         = "Browse..."
         GrpSongs       = "Select Songs to Convert"
@@ -553,19 +564,19 @@ $script:i18n = @{
         ColTitle       = "Song Title"
         ColGenre       = "Genre / Folder"
         ColPath        = "File Path"
-        GrpOpts        = "shimix Options (Standalone Cache Mode / UnityFS + Auto 4GB Split)"
+        GrpOpts        = "Conversion Options (Standalone Cache / Auto 4GB Split)"
         LblTid         = "Title ID:"
         SkipPreview    = "Skip Preview Audio (Fast)"
-        Force          = "Force Rebuild (-Force)"
-        Reset          = "Reset Output DB (-Reset)"
+        Force          = "Force Rebuild"
+        Reset          = "Reset Output DB"
         LblStartSlot   = "Start Slot:"
         LblMaxSlotMB   = "Max Slot (MB):"
-        LblStartUid    = "Start UniqueId:"
-        LblMaxUid      = "Max UniqueId:"
+        LblStartUid    = "Start ID:"
+        LblMaxUid      = "Max ID:"
         LblParallel    = "Threads:"
         SkipDuplicates = "Skip Duplicate Titles"
         ExcludeNonStd  = "Exclude Dojo / Tower / Unknown"
-        Note           = "* shimix Standalone Mode (By shimi): Exports base game + selected TJAs, auto-split at 3,800 MB into SDCache.0001..0098."
+        Note           = "* Standalone mode: exports base game + selected TJAs, splitting into cache files every 3,800 MB."
         BtnRun         = "Convert"
         BtnStop        = "Stop"
         BtnOpenOut     = "Open Output"
@@ -573,6 +584,7 @@ $script:i18n = @{
         StatusIdle     = "Idle"
         StatusStarting = "Starting..."
         StatusDone     = "Done"
+        StatusCodeFmt  = "Done (Code: {0})"
         StatusSongs    = "songs"
         CountFmt       = "Selected: {0} / {1}"
         WarnNoSong     = "Please check at least one song to convert."
@@ -585,11 +597,30 @@ $script:i18n = @{
         LogDoneOk      = "=== Conversion completed successfully ==="
         LogDoneCode    = "=== Process finished (ExitCode: {0}) ==="
         LogStopped     = "[INFO] Cancelled by user."
+        LblLang        = "Language:"
+        LangJa         = "Japanese"
+        LangEn         = "English"
+        TidJp          = "0100BCA0135A0000 (JP)"
+        TidUsEu        = "01006B0016AD6000 (US/EU)"
+        TidAsia        = "01002460135A4000 (ASIA)"
+        BrowseSource   = "Select TJA songs folder"
+        BrowseBase     = "Select folder with base assets"
+        BrowseOutput   = "Select output folder"
+        BrowseSD       = "Select Switch SD card root (e.g. E:\)"
+        WarnTjaNotFound = "[WARN] TJA folder not found: {0}"
+        WarnNoHash     = "[WARN] MurmurHash2 unavailable; skipping unconverted detection."
+        WarnMusicFail  = "[WARN] Failed to load musicdata.unity3d: {0}"
     }
 }
 
 function Tr([string]$key) {
     $dict = $script:i18n[$script:currentLang]
+    if ($dict.ContainsKey($key)) { return $dict[$key] }
+    return $key
+}
+
+function LogTr([string]$key) {
+    $dict = $script:i18n.en
     if ($dict.ContainsKey($key)) { return $dict[$key] }
     return $key
 }
@@ -606,7 +637,25 @@ function Update-CountLabel {
     $lblCount.Text = ((Tr "CountFmt") -f $script:checkedPaths.Count, $script:allSongs.Count)
 }
 
+function Update-StatusLabel {
+    switch ($script:statusState) {
+        "starting" { $lblStatus.Text = Tr "StatusStarting" }
+        "progress" { $lblStatus.Text = "$($script:statusCur) / $($script:statusTot) $(Tr 'StatusSongs')" }
+        "done" {
+            if ($script:statusExitCode -eq 0) {
+                $lblStatus.Text = Tr "StatusDone"
+            } else {
+                $lblStatus.Text = ((Tr "StatusCodeFmt") -f $script:statusExitCode)
+            }
+        }
+        default { $lblStatus.Text = Tr "StatusIdle" }
+    }
+}
+
 function Apply-Language([string]$code) {
+    if ($script:isApplyingLang) { return }
+    $script:isApplyingLang = $true
+    try {
     $script:currentLang = if ($code -eq "en") { "en" } else { "ja" }
     $form.Text = Tr "FormTitle"
     $grpPaths.Text = Tr "GrpPaths"
@@ -636,6 +685,21 @@ function Apply-Language([string]$code) {
     $lblStartUid.Text = Tr "LblStartUid"
     $lblMaxUid.Text = Tr "LblMaxUid"
     $lblParallel.Text = Tr "LblParallel"
+    $lblLang.Text = Tr "LblLang"
+    $prevLang = $cmbLang.SelectedIndex
+    $cmbLang.Items.Clear()
+    [void]$cmbLang.Items.Add((Tr "LangJa"))
+    [void]$cmbLang.Items.Add((Tr "LangEn"))
+    $cmbLang.SelectedIndex = if ($prevLang -ge 0 -and $prevLang -lt $cmbLang.Items.Count) { $prevLang } else { if ($script:currentLang -eq "en") { 1 } else { 0 } }
+    $prevTid = $cmbTid.SelectedIndex
+    $customTid = if ($prevTid -lt 0) { $cmbTid.Text } else { $null }
+    $cmbTid.Items.Clear()
+    foreach ($key in @("TidJp", "TidUsEu", "TidAsia")) { [void]$cmbTid.Items.Add((Tr $key)) }
+    if (-not [string]::IsNullOrWhiteSpace($customTid) -and -not $cmbTid.Items.Contains($customTid)) {
+        $cmbTid.Text = $customTid
+    } else {
+        $cmbTid.SelectedIndex = if ($prevTid -ge 0 -and $prevTid -lt $cmbTid.Items.Count) { $prevTid } else { 0 }
+    }
     $chkSkipDuplicates.Text = Tr "SkipDuplicates"
     $chkExcludeNonStd.Text = Tr "ExcludeNonStd"
     $lblNote.Text = Tr "Note"
@@ -644,10 +708,12 @@ function Apply-Language([string]$code) {
     $btnStop.Text = Tr "BtnStop"
     $btnOpenOut.Text = Tr "BtnOpenOut"
     $btnOpenCache.Text = Tr "BtnOpenCache"
-    if (-not $script:runner.IsRunning -and ($lblStatus.Text -in @("待機中", "Idle"))) {
-        $lblStatus.Text = Tr "StatusIdle"
-    }
+    Update-StatusLabel
     Update-CountLabel
+    Reload-Titles
+    } finally {
+        $script:isApplyingLang = $false
+    }
 }
 
 function Test-ExcludedGuiSong([string]$path, [string]$genre) {
@@ -775,20 +841,30 @@ function Refresh-ListView {
     Sync-GenreCheckStates
 }
 
+function Reload-Titles {
+    if ($null -eq $script:allSongs -or $script:allSongs.Count -eq 0) { return }
+    $paths = [string[]]@($script:allSongs | ForEach-Object { $_.Path })
+    $titleMap = [TaikoSwitch.TjaQuickMetaReader]::ReadQuickTitles($paths, ($script:currentLang -eq "en"))
+    foreach ($song in $script:allSongs) {
+        if ($titleMap.ContainsKey($song.Path)) { $song.Title = $titleMap[$song.Path] }
+    }
+    Refresh-ListView
+}
+
 function Load-TjaList {
     $src = $rowSource.Input.Text.Trim()
     if (-not (Test-Path $src)) {
         $script:allSongs = @()
         Rebuild-GenreCheckBoxes
         Refresh-ListView
-        Append-Log "[WARN] TJA folder not found: $src"
+        Append-Log ((LogTr "WarnTjaNotFound") -f $src)
         return
     }
     $files = Get-ChildItem -Path $src -Filter "*.tja" -Recurse | Where-Object {
         $_.FullName -notmatch '[\\/]\.cache[\\/]' -and $_.FullName -notmatch '[\\/]ESE_clone[\\/]'
     }
     $pathArr = [string[]]@($files | ForEach-Object { $_.FullName })
-    $titleMap = [TaikoSwitch.TjaQuickMetaReader]::ReadQuickTitles($pathArr)
+    $titleMap = [TaikoSwitch.TjaQuickMetaReader]::ReadQuickTitles($pathArr, ($script:currentLang -eq "en"))
     $list = New-Object System.Collections.Generic.List[object]
     foreach ($f in $files) {
         $parent = $f.Directory.Parent
@@ -810,7 +886,7 @@ function Load-TjaList {
     $script:allSongs = $list.ToArray()
     Rebuild-GenreCheckBoxes
     Refresh-ListView
-    Append-Log ((Tr "LogLoaded") -f $script:allSongs.Count)
+    Append-Log ((LogTr "LogLoaded") -f $script:allSongs.Count)
 }
 
 $lvSongs.Add_ItemChecked({
@@ -829,6 +905,7 @@ $lvSongs.Add_ItemChecked({
 $txtSearch.Add_TextChanged({ Refresh-ListView })
 $chkExcludeNonStd.Add_CheckedChanged({ Rebuild-GenreCheckBoxes; Refresh-ListView })
 $cmbLang.Add_SelectedIndexChanged({
+    if ($script:isApplyingLang) { return }
     $code = if ($cmbLang.SelectedIndex -eq 1) { "en" } else { "ja" }
     Apply-Language $code
 })
@@ -862,7 +939,7 @@ $btnUncheckAll.Add_Click({
 
 $btnSelectUnconverted.Add_Click({
     if ($null -eq $murmurHashMethod) {
-        Append-Log "[WARN] MurmurHash2が取得できないため、未変換判定をスキップします。"
+        Append-Log (LogTr "WarnNoHash")
         return
     }
     $outRoot = $rowOutput.Input.Text.Trim()
@@ -877,7 +954,7 @@ $btnSelectUnconverted.Add_Click({
                 $idToUid[[string]$it["id"].GetValue[string]()] = [int]$it["uniqueId"].GetValue[int]()
             }
         } catch {
-            Append-Log "[WARN] musicdata.unity3d の読み込みに失敗: $_"
+            Append-Log ((LogTr "WarnMusicFail") -f $_)
         }
     }
 
@@ -909,7 +986,7 @@ $btnSelectUnconverted.Add_Click({
         }
     }
     Refresh-ListView
-    Append-Log ((Tr "LogUnconv") -f $script:checkedPaths.Count)
+    Append-Log ((LogTr "LogUnconv") -f $script:checkedPaths.Count)
 })
 
 $btnOpenOut.Add_Click({
@@ -943,7 +1020,10 @@ $timer.Add_Tick({
             if ($tot -gt 0) {
                 $progressBar.Maximum = $tot
                 $progressBar.Value = [Math]::Min($cur, $tot)
-                $lblStatus.Text = "$cur / $tot $(Tr 'StatusSongs')"
+                $script:statusState = "progress"
+                $script:statusCur = $cur
+                $script:statusTot = $tot
+                Update-StatusLabel
             }
         } else {
             Append-Log $line
@@ -954,12 +1034,13 @@ $timer.Add_Tick({
         $btnRun.Enabled = $true
         $btnStop.Enabled = $false
         $code = $script:runner.ExitCode
+        $script:statusState = "done"
+        $script:statusExitCode = $code
+        Update-StatusLabel
         if ($code -eq 0) {
-            $lblStatus.Text = Tr "StatusDone"
-            Append-Log (Tr "LogDoneOk")
+            Append-Log (LogTr "LogDoneOk")
         } else {
-            $lblStatus.Text = "$(Tr 'StatusDone') (Code: $code)"
-            Append-Log ((Tr "LogDoneCode") -f $code)
+            Append-Log ((LogTr "LogDoneCode") -f $code)
         }
     }
 })
@@ -1013,7 +1094,8 @@ $btnRun.Add_Click({
     $txtLog.Clear()
     $progressBar.Value = 0
     $progressBar.Maximum = [Math]::Max(1, $script:checkedPaths.Count)
-    $lblStatus.Text = Tr "StatusStarting"
+    $script:statusState = "starting"
+    Update-StatusLabel
     $btnRun.Enabled = $false
     $btnStop.Enabled = $true
 
@@ -1023,7 +1105,7 @@ $btnRun.Add_Click({
 
 $btnStop.Add_Click({
     $script:runner.Kill()
-    Append-Log (Tr "LogStopped")
+    Append-Log (LogTr "LogStopped")
 })
 
 $form.Add_FormClosing({
@@ -1036,12 +1118,36 @@ $form.Add_Shown({
     Load-TjaList
     if ($TestMode) {
         $sampleTitle = if ($lvSongs.Items.Count -gt 0) { $lvSongs.Items[0].Text } else { "" }
+        $firstPath = if ($script:allSongs.Count -gt 0) { [string]$script:allSongs[0].Path } else { "" }
+        $expectedEn = ""
+        if ($firstPath) {
+            $mapEn = [TaikoSwitch.TjaQuickMetaReader]::ReadQuickTitles([string[]]@($firstPath), $true)
+            if ($mapEn.ContainsKey($firstPath)) { $expectedEn = $mapEn[$firstPath] }
+        }
         Apply-Language "en"
         $enTitle = $form.Text
         $enBtnRun = $btnRun.Text
+        $enSampleTitle = if ($lvSongs.Items.Count -gt 0) { $lvSongs.Items[0].Text } else { "" }
+        if ($expectedEn -and $enSampleTitle -ne $expectedEn) {
+            [Console]::WriteLine("ASSERT_FAIL: English title mismatch: '$enSampleTitle' != '$expectedEn'")
+        }
+        if ($txtLog.Text -match '[\u3040-\u30ff\u3400-\u9fff]') {
+            [Console]::WriteLine("ASSERT_FAIL: log contains Japanese")
+        }
+        if ($script:allSongs.Count -gt 0 -and $txtLog.Text -notmatch '\[INFO\]') {
+            [Console]::WriteLine("ASSERT_FAIL: log missing INFO line")
+        }
+        $script:statusState = "progress"
+        $script:statusCur = 5
+        $script:statusTot = 10
+        Apply-Language "ja"
+        if ($lblStatus.Text -ne "5 / 10 曲") {
+            [Console]::WriteLine("ASSERT_FAIL: progress status not Japanese: '$($lblStatus.Text)'")
+        }
         [Console]::WriteLine("TESTMODE_OK: Loaded=$($script:allSongs.Count), ListViewItems=$($lvSongs.Items.Count), SkipPreview=$($chkSkipPreview.Checked), SampleTitle='$sampleTitle', EnFormTitle='$enTitle', EnRun='$enBtnRun'")
         $form.Close()
     }
 })
 
+Apply-Language $script:currentLang
 [void]$form.ShowDialog()

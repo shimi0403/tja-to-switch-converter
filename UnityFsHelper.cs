@@ -1539,7 +1539,7 @@ namespace TaikoSwitch
             return new Dictionary<string, string>(result, StringComparer.OrdinalIgnoreCase);
         }
 
-        public static Dictionary<string, string> ReadQuickTitles(IList<string> tjaPaths)
+        public static Dictionary<string, string> ReadQuickTitles(IList<string> tjaPaths, bool preferEnglish = false)
         {
             var result = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (tjaPaths == null || tjaPaths.Count == 0)
@@ -1593,8 +1593,11 @@ namespace TaikoSwitch
                         }
                     }
 
-                    string chosen = StripTags(!string.IsNullOrEmpty(titleJa) ? titleJa
-                                  : (!string.IsNullOrEmpty(title) ? title : titleEn));
+                    string chosen = StripTags(preferEnglish
+                        ? (!string.IsNullOrEmpty(titleEn) ? titleEn
+                            : (!string.IsNullOrEmpty(title) ? title : titleJa))
+                        : (!string.IsNullOrEmpty(titleJa) ? titleJa
+                            : (!string.IsNullOrEmpty(title) ? title : titleEn)));
                     if (!string.IsNullOrEmpty(chosen))
                     {
                         result[path] = chosen;
