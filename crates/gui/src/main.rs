@@ -15,8 +15,13 @@ use i18n::Lang;
 
 /// Japanese font files shipped with Windows, in preference order.
 /// egui's bundled fonts cover Latin only, so a system Japanese font
-/// is registered as a fallback family or Japanese text renders as
-/// boxes. All candidates are stock Windows fonts (no download, no
+/// is required or Japanese text renders as boxes. MS Gothic comes
+/// first: it is a fixed-pitch (monospace) font for both Latin and
+/// Japanese glyphs, so registering it as the PRIMARY family font
+/// (instead of a fallback behind egui's bundled Latin font) keeps
+/// every glyph on one uniform grid — mixing two fonts at fallback
+/// position made Japanese text look jagged next to Latin text.
+/// All candidates are stock Windows fonts (no download, no
 /// bundled font file in the repo).
 fn japanese_font_candidates() -> Vec<PathBuf> {
     let windir = std::env::var_os("WINDIR")
@@ -25,8 +30,8 @@ fn japanese_font_candidates() -> Vec<PathBuf> {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let fonts = windir.join("Fonts");
     [
-        "YuGothR.ttc",
         "msgothic.ttc",
+        "YuGothR.ttc",
         "meiryo.ttc",
         "NotoSansJP-Regular.otf",
     ]
@@ -36,8 +41,9 @@ fn japanese_font_candidates() -> Vec<PathBuf> {
 }
 
 /// Load the first available Japanese system font and register it as
-/// a fallback for both the proportional and monospace families.
-/// Returns the path used, if any.
+/// the PRIMARY font of both the proportional and monospace families
+/// (see [`japanese_font_candidates`] for why). Returns the path used,
+/// if any.
 fn setup_japanese_font(ctx: &egui::Context) -> Option<PathBuf> {
     for candidate in japanese_font_candidates() {
         let Ok(bytes) = std::fs::read(&candidate) else {
@@ -48,11 +54,10 @@ fn setup_japanese_font(ctx: &egui::Context) -> Option<PathBuf> {
         data.index = 0;
         fonts.font_data.insert("jp".to_owned(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .push("jp".to_owned());
+            // Primary, not fallback: one fixed-pitch font renders
+            // every glyph, so Latin and Japanese stay aligned.
+            let names = fonts.families.entry(family).or_default();
+            names.insert(0, "jp".to_owned());
         }
         ctx.set_fonts(fonts);
         return Some(candidate);
