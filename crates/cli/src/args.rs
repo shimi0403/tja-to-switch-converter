@@ -261,6 +261,7 @@ fn normalize_token_str(text: &str) -> Option<String> {
     }
     if is_switch {
         if let Some(value) = tail.strip_prefix(':') {
+            let value = value.strip_prefix('$').unwrap_or(value);
             match value.to_lowercase().as_str() {
                 "false" => return None, // drop the token entirely
                 "true" => return Some(format!("--{name}")),
@@ -288,6 +289,13 @@ mod tests {
         assert_eq!(normalize_token_str("-Reset:false"), None);
         assert_eq!(
             normalize_token_str("-Reset:true").as_deref(),
+            Some("--Reset")
+        );
+        assert_eq!(normalize_token_str("-Reset:$false"), None);
+        assert_eq!(normalize_token_str("-Reset:$False"), None);
+        assert_eq!(normalize_token_str("-Reset:False"), None);
+        assert_eq!(
+            normalize_token_str("-Reset:$true").as_deref(),
             Some("--Reset")
         );
         // Unknown long-ish names are rewritten too, so clap's error

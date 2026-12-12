@@ -119,6 +119,21 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Env pairs for the CLI child from a resolved bridge candidate:
+/// `BRIDGE_DLL` always, `GAME_ROOT` when the candidate carries a
+/// derived game-root hint. Pure over the injected resolution
+/// result, so tests need no filesystem or process env.
+fn cli_bridge_env(candidate: Option<&paths::BridgeCandidate>) -> Vec<(&'static str, PathBuf)> {
+    let Some(candidate) = candidate else {
+        return Vec::new();
+    };
+    let mut out = vec![("BRIDGE_DLL", candidate.dll.clone())];
+    if let Some(game_root) = &candidate.game_root {
+        out.push(("GAME_ROOT", game_root.clone()));
+    }
+    out
+}
+
 fn default_parallel() -> u32 {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -420,6 +435,15 @@ impl UIState {
             self.status = Status::Done(-1);
             return;
         };
+        let source_dir = PathBuf::from(self.source.trim());
+        let Some(bridge) = paths::find_bridge_dll(&gui_dir, &source_dir) else {
+            self.log(
+                "[ERR] Bridge.dll not found next to the GUI executable or under the game root; set BRIDGE_DLL to its path."
+                    .to_owned(),
+            );
+            self.status = Status::Done(-1);
+            return;
+        };
         let args = self.build_cli_args(&list_file);
         let mut cmd = Command::new(&cli);
         cmd.args(&args)
@@ -427,6 +451,9 @@ impl UIState {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (key, value) in cli_bridge_env(Some(&bridge)) {
+            cmd.env(key, value);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1490,6 +1517,30 @@ mod tests {
             .expect("spawn cmd");
         child.wait().expect("wait cmd");
         kill_tree(&mut child);
+    }
+
+    #[test]
+    fn cli_bridge_env_cases() {
+        assert_eq!(cli_bridge_env(None), Vec::<(&'static str, PathBuf)>::new());
+        let sibling = paths::BridgeCandidate {
+            dll: PathBuf::from("tool/Bridge.dll"),
+            game_root: None,
+        };
+        assert_eq!(
+            cli_bridge_env(Some(&sibling)),
+            vec![("BRIDGE_DLL", PathBuf::from("tool/Bridge.dll"))]
+        );
+        let with_root = paths::BridgeCandidate {
+            dll: PathBuf::from("tool/Bridge.dll"),
+            game_root: Some(PathBuf::from("game")),
+        };
+        assert_eq!(
+            cli_bridge_env(Some(&with_root)),
+            vec![
+                ("BRIDGE_DLL", PathBuf::from("tool/Bridge.dll")),
+                ("GAME_ROOT", PathBuf::from("game")),
+            ]
+        );
     }
 
     #[test]

@@ -127,25 +127,72 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Upward game-root discovery (`tja_to_switch.ps1:38-42`): start at the
-/// executable directory's parent, walk up at most 4 levels looking for
-/// both `TekaSongs` and `BepInEx`. Only used to locate the optional
-/// Steam ReadAssets merge inputs; a bogus result simply finds nothing.
-fn discover_game_root() -> PathBuf {
-    let mut root = exe_dir()
+/// A directory is a game root when it contains both `TekaSongs`
+/// and `BepInEx` (`tja_to_switch.ps1:38-42`).
+fn is_game_root_dir(path: &Path) -> bool {
+    path.join("TekaSongs").is_dir() && path.join("BepInEx").is_dir()
+}
+
+/// Upward walk from the executable directory's parent, at most 4
+/// levels (unchanged `tja_to_switch.ps1:38-42` behaviour). Returns
+/// the final candidate plus whether any candidate had the markers;
+/// when none did, the final candidate is the previous bogus result.
+fn walk_game_root_from<F: Fn(&Path) -> bool>(
+    exe_dir: &Path,
+    is_game_root: &F,
+) -> (PathBuf, Option<PathBuf>) {
+    let mut root = exe_dir
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     for _ in 0..4 {
-        if root.join("TekaSongs").is_dir() && root.join("BepInEx").is_dir() {
-            break;
+        if is_game_root(&root) {
+            return (root.clone(), Some(root));
         }
         match root.parent() {
             Some(parent) => root = parent.to_path_buf(),
             None => break,
         }
     }
-    root
+    (root.clone(), None)
+}
+
+/// Game-root precedence (same env-first pattern as bridge
+/// resolution):
+/// 1. `$GAME_ROOT` when set and containing both markers;
+/// 2. the upward walk from the exe location, when it finds markers;
+/// 3. `$GAME_ROOT` when set but marker-less and the walk found
+///    nothing (explicit setting beats the bogus walk result);
+/// 4. the walk result (bogus when nothing matched, as before).
+///
+/// Only used to locate the optional Steam ReadAssets merge inputs;
+/// a bogus result simply finds nothing.
+fn resolve_game_root<F: Fn(&Path) -> bool>(
+    env_root: Option<&Path>,
+    exe_dir: &Path,
+    is_game_root: &F,
+) -> PathBuf {
+    let env_root = env_root.filter(|p| !p.as_os_str().is_empty());
+    if let Some(env) = env_root {
+        if is_game_root(env) {
+            return env.to_path_buf();
+        }
+    }
+    let (walked, found) = walk_game_root_from(exe_dir, is_game_root);
+    if found.is_some() {
+        return walked;
+    }
+    if let Some(env) = env_root {
+        return env.to_path_buf();
+    }
+    walked
+}
+
+fn discover_game_root() -> PathBuf {
+    let env_root = std::env::var_os("GAME_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_game_root(env_root.as_deref(), &exe_dir(), &is_game_root_dir)
 }
 
 fn find_musicdata_dir(dir: &Path, depth: u32) -> Option<PathBuf> {
@@ -2451,6 +2498,39 @@ mod tests {
         assert_eq!(convert_steam_font_type(4), 2);
         assert_eq!(convert_steam_font_type(5), 0);
         assert_eq!(convert_steam_font_type(-1), 0);
+    }
+
+    #[test]
+    fn game_root_env_precedence() {
+        use std::collections::HashSet;
+        // exe at `walk/a/b/c/d/e`; the walk starts at its parent
+        // `walk/a/b/c/d` and checks 4 levels up.
+        let exe = PathBuf::from("walk/a/b/c/d/e");
+        let env_game = PathBuf::from("envgame");
+        let walk_game = PathBuf::from("walk/a/b");
+
+        let pick = |existing: &[PathBuf], env: Option<&Path>| {
+            let set: HashSet<PathBuf> = existing.iter().cloned().collect();
+            resolve_game_root(env, &exe, &|p: &Path| set.contains(p))
+        };
+
+        // Valid env wins over a valid walk result.
+        assert_eq!(
+            pick(&[env_game.clone(), walk_game.clone()], Some(&env_game)),
+            env_game
+        );
+        // Unset env: walk result.
+        assert_eq!(pick(&[walk_game.clone()], None), walk_game);
+        // Marker-less env falls through to a successful walk.
+        let markerless = PathBuf::from("elsewhere");
+        assert_eq!(pick(&[walk_game.clone()], Some(&markerless)), walk_game);
+        // Marker-less env beats a failed walk (explicit setting).
+        assert_eq!(pick(&[], Some(&markerless)), markerless);
+        // Empty env is treated as unset.
+        assert_eq!(pick(&[walk_game.clone()], Some(Path::new(""))), walk_game);
+        // Neither env nor walk matched: walk result as before
+        // (4 unchecked levels up from `walk/a/b/c/d` is `walk`).
+        assert_eq!(pick(&[], None), PathBuf::from("walk"));
     }
 
     #[test]
