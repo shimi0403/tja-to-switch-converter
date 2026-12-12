@@ -28,7 +28,7 @@ dotnet build crates/bridge -c Release
 - **GUI** (`tja-to-switch-gui.exe`): `BRIDGE_DLL` 環境変数 → GUI exe と同じフォルダの `Bridge.dll` → ゲームルート直下 → `BepInEx\plugins\RF.TekaTeka\` フォルダ、の順で自動検出します（`GAME_ROOT` 環境変数もゲームルートのヒントとして使われます）。
 - **CLI** (`tja-to-switch.exe`): `BRIDGE_DLL` 環境変数で `Bridge.dll` のパスを指定してください（未設定の場合は変換開始前にエラーになります）。`GAME_ROOT` 環境変数もブリッジに伝わります。
 
-配布レイアウトの目安: `tja-to-switch.exe` と `tja-to-switch-gui.exe` と `Bridge.dll` を同じフォルダに置くと、そのまま使えます。
+配布レイアウトの目安: `tja-to-switch.exe` と `tja-to-switch-gui.exe` と `Bridge.dll` を同じフォルダに置くと、GUI はそのまま使えます。CLI は配置場所から自動検出しないため、`BRIDGE_DLL` 環境変数で `Bridge.dll` のパスを指定してください。
 
 ## ファイル構成
 
@@ -68,8 +68,11 @@ export TJA_BASE_DIR="..."      # .tja を含むフォルダ
 export GAME_ROOT="..."         # Steam ゲームインストールルート
 export BASE_READASSETS="..."   # musicdata.unity3d を含む readassets
 export BRIDGE_DLL="..."        # ビルド済み Bridge.dll
+export PS_SCRIPT=".../tja_to_switch.ps1"  # ゲームツリー内の旧 PS CLI（理由は下記）
 bash scripts/parity.sh
 ```
+
+`PS_SCRIPT` が必要な理由: 旧 PowerShell スクリプトは自身の配置場所から上に辿ってゲームルートを導出するため、`GAME_ROOT` 環境変数では代用できず、ゲームインストールツリー内（例: `<GAME_ROOT>/ESEManager/tja_to_switch/`）に置かれたスクリプトを指定する必要があります。リポジトリをゲームツリーの外に clone した場合はこの指定がないと PS 側の実行が失敗します。なお、両 CLI に渡す `-Limit` は `PARITY_LIMIT` 環境変数で上書きできます（デフォルト: 1）。
 
 **現状（2026-12-12 検証）**: 1 曲の実データで parity を実行した結果、出力 9 ファイル中 7 ファイル（楽曲バンドル `0000_swtaiko_001`、プレビュー ACB、無変更の readassets バンドル群、および再書き出しされる `musicdata.unity3d`）はバイト一致しました。一方 `songdata.unity3d` と `worddata.unity3d` はバイト不一致です。調査の結果、内容（パース後の JSON）は意味的に同一であり、差分は以下のシリアライズ形式のみでした：
 

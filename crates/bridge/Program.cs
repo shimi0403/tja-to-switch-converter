@@ -387,11 +387,13 @@ public static class Program
         try { Console.InputEncoding = new UTF8Encoding(false); } catch { }
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
 
-        // Game DLLs write diagnostics to Console.Out (e.g. tja2fumen's
-        // "SCOREINIT split: ..." lines), which would corrupt the
-        // NDJSON protocol. Keep the captured stdout writer for the
-        // protocol and redirect Console.Out to stderr for everything
-        // the loaded assemblies print.
+        // Game DLLs write diagnostics to managed Console.Out (e.g.
+        // tja2fumen's "SCOREINIT split: ..." lines), which would
+        // corrupt the NDJSON protocol. Keep the captured stdout
+        // writer for the protocol and redirect managed Console.Out
+        // to stderr. This does not cover native stdout writes,
+        // Console.OpenStandardOutput(), or child processes inheriting
+        // stdout — those would still bypass the redirect.
         TextWriter protocolOut = Console.Out;
         Console.SetOut(Console.Error);
 
