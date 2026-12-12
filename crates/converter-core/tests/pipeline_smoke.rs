@@ -7,8 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cli::args::parse_args_from;
-use cli::pipeline::{run, PipelineError};
+use converter_core::pipeline::{run, Config, PipelineError, PipelineEvent};
 use unityfs::{write_bundle, BundleAsset, BundleData};
 
 fn synthetic_type_blob(class_id: i32, with_tree: bool) -> Vec<u8> {
@@ -105,20 +104,17 @@ fn missing_bridge_then_empty_run() {
         "{\"items\":[]}",
     );
 
-    let args = parse_args_from([
-        "tja-to-switch",
-        "-SourceDir",
-        source.to_str().unwrap(),
-        "-OutputDir",
-        output.to_str().unwrap(),
-        "-BaseReadAssetsDir",
-        base.to_str().unwrap(),
-    ])
-    .expect("parse args");
+    let args = Config {
+        source_dir: source.clone(),
+        output_dir: Some(output.clone()),
+        base_read_assets_dir: Some(base.clone()),
+        ..Default::default()
+    };
+    let (tx, _rx) = std::sync::mpsc::channel::<PipelineEvent>();
 
     // No BRIDGE_DLL: clear MissingBridge error, no panic.
     std::env::remove_var("BRIDGE_DLL");
-    match run(&args) {
+    match run(&args, &tx) {
         Err(PipelineError::MissingBridge(msg)) => {
             assert!(
                 msg.contains("BRIDGE_DLL"),
@@ -132,7 +128,7 @@ fn missing_bridge_then_empty_run() {
     // BRIDGE_DLL set (never spawned with zero TJA files): clean run,
     // metadata bundles written, unmanaged bundle copied.
     std::env::set_var("BRIDGE_DLL", root.join("Bridge.dll"));
-    let summary = run(&args).expect("empty pipeline run");
+    let summary = run(&args, &tx).expect("empty pipeline run");
     assert_eq!(summary.converted, 0);
     assert_eq!(summary.skipped, 0);
     assert!(summary.slots.is_empty());
@@ -158,15 +154,12 @@ fn missing_bridge_then_empty_run() {
 
     // Bad TitleId is a clean error, not a panic. (Validated before the
     // bridge check; BRIDGE_DLL is set here.)
-    let bad = parse_args_from([
-        "tja-to-switch",
-        "-SourceDir",
-        source.to_str().unwrap(),
-        "-TitleId",
-        "NOT-HEX",
-    ])
-    .expect("parse args");
-    match run(&bad) {
+    let mut bad = Config {
+        source_dir: source.clone(),
+        ..Default::default()
+    };
+    bad.title_id = "NOT-HEX".to_owned();
+    match run(&bad, &tx) {
         Err(PipelineError::InvalidTitleId(t)) => assert_eq!(t, "NOT-HEX"),
         other => panic!("expected InvalidTitleId, got {other:?}"),
     }

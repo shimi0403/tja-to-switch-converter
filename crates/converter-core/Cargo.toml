@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+unityfs = { path = "../unityfs" }
 encoding_rs = "0.8"
 unicode-normalization = "0.1"
 pbkdf2 = "0.12"

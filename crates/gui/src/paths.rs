@@ -79,51 +79,6 @@ pub fn defaults(exe_dir: &Path) -> Defaults {
     }
 }
 
-/// Candidate locations for the `tja-to-switch` CLI binary, in order:
-/// next to the GUI executable, then the sibling `debug`/`release`
-/// target directories (for `cargo run` layouts).
-pub fn cli_candidates(exe_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for dir in [
-        exe_dir.to_path_buf(),
-        exe_dir.join("..").join("debug"),
-        exe_dir.join("..").join("release"),
-    ] {
-        out.push(dir.join("tja-to-switch.exe"));
-        out.push(dir.join("tja-to-switch"));
-    }
-    out
-}
-
-/// Locate the CLI binary: `$TJA_TO_SWITCH_EXE` override first (the
-/// same env-var convention the CLI pipeline uses for `BRIDGE_DLL`),
-/// then [`cli_candidates`], then `$PATH`.
-pub fn find_cli_exe(exe_dir: &Path) -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("TJA_TO_SWITCH_EXE") {
-        if !v.is_empty() {
-            let p = PathBuf::from(v);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    for cand in cli_candidates(exe_dir) {
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in ["tja-to-switch.exe", "tja-to-switch"] {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 /// One located bridge candidate: the bridge executable/dll to run
 /// (`Bridge.exe` apphost launched directly, `Bridge.dll` via
 /// `dotnet`), plus the game-root hint to pass as `--game-root`
@@ -264,23 +219,6 @@ pub fn selected_title_id(text: &str) -> &str {
     text.split_whitespace().next().unwrap_or("")
 }
 
-/// Parse a `PROGRESS:cur/total` line exactly as the PowerShell GUI
-/// timer does (`^PROGRESS:(\d+)/(\d+)$`, line 1017).
-pub fn parse_progress(line: &str) -> Option<(u32, u32)> {
-    let rest = line
-        .trim_end_matches(['\r', '\n'])
-        .strip_prefix("PROGRESS:")?;
-    let (cur, tot) = rest.split_once('/')?;
-    if cur.is_empty()
-        || tot.is_empty()
-        || !cur.bytes().all(|b| b.is_ascii_digit())
-        || !tot.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((cur.parse().ok()?, tot.parse().ok()?))
-}
-
 /// The temporary checked-songs list handed to the CLI
 /// (`$env:TEMP\tja_switch_selected.txt`, line 485).
 pub fn selected_list_file() -> PathBuf {
@@ -370,20 +308,6 @@ pub fn is_excluded_gui_song(source: &Path, file: &Path, genre: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_progress_cases() {
-        assert_eq!(parse_progress("PROGRESS:3/10"), Some((3, 10)));
-        assert_eq!(parse_progress("PROGRESS:0/0"), Some((0, 0)));
-        assert_eq!(parse_progress("PROGRESS:3/10\r"), Some((3, 10)));
-        assert_eq!(parse_progress("PROGRESS:3"), None);
-        assert_eq!(parse_progress("PROGRESS:/10"), None);
-        assert_eq!(parse_progress("PROGRESS:3/10 "), None);
-        assert_eq!(parse_progress(" PROGRESS:3/10"), None);
-        assert_eq!(parse_progress("INFO PROGRESS:3/10"), None);
-        assert_eq!(parse_progress("PROGRESS:-1/10"), None);
-        assert_eq!(parse_progress(""), None);
-    }
 
     #[test]
     fn selected_title_id_cases() {
@@ -555,10 +479,6 @@ mod tests {
         assert_eq!(d.source, root.join("TekaSongs/TJAsongs"));
         assert_eq!(d.base, exe_dir.join("switch_base_readassets"));
         assert_eq!(d.output, exe_dir.join("switch_output"));
-
-        let cands = cli_candidates(&exe_dir);
-        assert_eq!(cands[0], exe_dir.join("tja-to-switch.exe"));
-        assert_eq!(cands[1], exe_dir.join("tja-to-switch"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

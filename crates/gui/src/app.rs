@@ -3,23 +3,25 @@
 //!
 //! The GUI persists no settings (the WinForms GUI keeps only
 //! in-memory fields plus the `%TEMP%\tja_switch_selected.txt`
-//! selection file passed to the CLI via `-TjaListFile`). Conversion
-//! runs the `tja-to-switch` CLI binary as a child process; stdout
-//! `PROGRESS:cur/total` lines drive the progress bar and everything
-//! else goes to the on-screen log (stderr lines prefixed `[ERR] `,
-//! as in the PowerShell `AsyncProcessRunner`). Log lines are always
-//! English: CLI output is English and GUI-side lines go through
-//! [`crate::i18n::log_tr`].
+//! selection file passed to the pipeline). Conversion runs the
+//! `converter_core` pipeline in-process on a background thread;
+//! pipeline events drive the progress bar and on-screen log.
+//! Log lines are always English: pipeline output is English and
+//! GUI-side lines go through [`crate::i18n::log_tr`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
+
+use converter_core::pipeline::{Config, GameVersion, PipelineError, PipelineEvent};
 
 use crate::i18n::{self, Lang};
 use crate::paths;
@@ -66,19 +68,10 @@ struct Modal {
     message: String,
 }
 
-enum ChildMsg {
-    Out(String),
-    Err(String),
-    OutEof,
-    ErrEof,
-}
-
-struct ChildHandle {
-    child: Child,
-    rx: Receiver<ChildMsg>,
-    out_eof: bool,
-    err_eof: bool,
-    exit_code: Option<i32>,
+struct RunHandle {
+    rx: Receiver<PipelineEvent>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<converter_core::pipeline::Summary, PipelineError>>>,
 }
 
 /// Theme preference chosen in the UI; `System` follows the OS.
@@ -141,7 +134,7 @@ pub struct UIState {
     status: Status,
     progress_cur: u32,
     progress_tot: u32,
-    child: Option<ChildHandle>,
+    child: Option<RunHandle>,
     modal: Option<Modal>,
     test_mode: bool,
     test_mode_done: bool,
@@ -405,68 +398,56 @@ impl UIState {
         self.child.is_some()
     }
 
-    /// CLI argument list for a conversion run, mirroring the
-    /// PowerShell GUI's argument construction (lines 1065-1092)
-    /// against the Rust CLI's accepted long flags.
-    fn game_version_str(&self) -> &'static str {
-        paths::GAME_VERSIONS[self.game_version_preset.min(paths::GAME_VERSIONS.len() - 1)]
+    fn game_version(&self) -> GameVersion {
+        match self.game_version_preset {
+            1 => GameVersion::Jp7,
+            2 => GameVersion::Us7,
+            3 => GameVersion::Asia62,
+            _ => GameVersion::Jp62,
+        }
     }
 
-    fn build_cli_args(&self, selected_file: &Path) -> Vec<String> {
-        let tid = paths::selected_title_id(self.title_id_text.trim());
-        let ver = self.game_version_str();
-        let mut args: Vec<String> = vec![
-            "--source-dir".into(),
-            self.source.trim().to_owned(),
-            "--output-dir".into(),
-            self.output.trim().to_owned(),
-            "--title-id".into(),
-            tid.to_owned(),
-            "--start-unique-id".into(),
-            self.start_uid.to_string(),
-            "--max-unique-id".into(),
-            self.max_uid.to_string(),
-            "--start-cache-slot".into(),
-            self.start_slot.to_string(),
-            "--max-slot-mb".into(),
-            self.max_slot_mb.to_string(),
-            "--max-parallel".into(),
-            self.parallel.to_string(),
-            "--tja-list-file".into(),
-            selected_file.display().to_string(),
-        ];
-        args.push("--game-version".into());
-        args.push(ver.to_owned());
+    /// Pipeline configuration for a conversion run, mirroring the
+    /// PowerShell GUI's argument construction (lines 1065-1092).
+    fn build_config(&self, selected_file: &Path, cancel: Arc<AtomicBool>) -> Config {
+        let ver = self.game_version();
         let base = self.base.trim();
         // JP7/US7/ASIA62 with the default JP62 base path left in the
-        // field: omit the flag so the CLI resolves its version folder.
+        // field: omit the base override so the pipeline resolves the
+        // version-specific folder.
         let default_jp62_base = exe_dir().join("switch_base_readassets");
         let is_default_base = Path::new(base) == default_jp62_base.as_path();
-        if !base.is_empty() && !(ver != "JP62" && is_default_base) {
-            args.push("--base-read-assets-dir".into());
-            args.push(base.to_owned());
-        }
-        if self.skip_preview {
-            args.push("--skip-preview-audio".into());
-        }
-        if !self.skip_duplicates {
-            args.push("--allow-duplicates".into());
-        }
-        if !self.exclude_non_std {
-            args.push("--include-non-standard".into());
-        }
-        if self.force {
-            args.push("--force".into());
-        }
-        if self.reset {
-            args.push("--reset".into());
-        }
+        let base_read_assets_dir = if base.is_empty() || (!ver.is_jp62() && is_default_base) {
+            None
+        } else {
+            Some(PathBuf::from(base))
+        };
         let sd = self.sd_sync.trim();
-        if !sd.is_empty() {
-            args.push("--sync-to-sd".into());
-            args.push(sd.to_owned());
+        Config {
+            source_dir: PathBuf::from(self.source.trim()),
+            base_read_assets_dir,
+            output_dir: Some(PathBuf::from(self.output.trim())),
+            title_id: paths::selected_title_id(self.title_id_text.trim()).to_owned(),
+            game_version: ver,
+            start_unique_id: self.start_uid,
+            max_unique_id: self.max_uid,
+            start_cache_slot: self.start_slot,
+            max_slot_mb: self.max_slot_mb,
+            max_parallel: self.parallel,
+            tja_list_file: Some(selected_file.to_path_buf()),
+            reset: self.reset,
+            force: self.force,
+            skip_preview_audio: self.skip_preview,
+            allow_duplicates: !self.skip_duplicates,
+            include_non_standard: !self.exclude_non_std,
+            sync_to_sd: if sd.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(sd))
+            },
+            cancel: Some(cancel),
+            ..Config::default()
         }
-        args
     }
 
     fn run(&mut self) {
@@ -490,11 +471,6 @@ impl UIState {
             return;
         }
         let gui_dir = exe_dir();
-        let Some(cli) = paths::find_cli_exe(&gui_dir) else {
-            self.log("[ERR] tja-to-switch CLI not found next to the GUI executable.".to_owned());
-            self.status = Status::Done(-1);
-            return;
-        };
         let source_dir = PathBuf::from(self.source.trim());
         let Some(bridge) = paths::find_bridge_dll(&gui_dir, &source_dir) else {
             self.log(
@@ -504,57 +480,30 @@ impl UIState {
             self.status = Status::Done(-1);
             return;
         };
-        let args = self.build_cli_args(&list_file);
-        let mut cmd = Command::new(&cli);
-        cmd.args(&args)
-            .current_dir(&gui_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         for (key, value) in cli_bridge_env(Some(&bridge)) {
-            cmd.env(key, value);
+            std::env::set_var(key, value);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                self.log(format!("[ERR] Failed to start tja-to-switch: {e}"));
-                self.status = Status::Done(-1);
-                return;
-            }
-        };
-        let (tx, rx) = channel::<ChildMsg>();
-        if let Some(stdout) = child.stdout.take() {
-            spawn_reader(stdout, tx.clone(), true);
-        }
-        if let Some(stderr) = child.stderr.take() {
-            spawn_reader(stderr, tx.clone(), false);
-        }
-        drop(tx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cfg = self.build_config(&list_file, cancel.clone());
+        let (tx, rx) = channel::<PipelineEvent>();
+        let thread = std::thread::spawn(move || converter_core::pipeline::run(&cfg, &tx));
 
         self.log_lines.clear();
         self.log_version += 1;
         self.progress_cur = 0;
         self.progress_tot = self.checked.len().max(1) as u32;
         self.status = Status::Starting;
-        self.child = Some(ChildHandle {
-            child,
+        self.child = Some(RunHandle {
             rx,
-            out_eof: false,
-            err_eof: false,
-            exit_code: None,
+            cancel,
+            thread: Some(thread),
         });
     }
 
     fn stop(&mut self) {
         let stopped = match self.child.as_mut() {
             Some(handle) => {
-                kill_tree(&mut handle.child);
+                handle.cancel.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
@@ -565,67 +514,69 @@ impl UIState {
     }
 
     fn kill_child_quiet(&mut self) {
-        if let Some(mut handle) = self.child.take() {
-            // kill_tree includes a bounded wait, so window close
-            // can never block forever on a failed kill.
-            kill_tree(&mut handle.child);
+        if let Some(handle) = self.child.take() {
+            // Cooperative cancel only: drop the handle without
+            // joining, so window close can never block forever.
+            handle.cancel.store(true, Ordering::Relaxed);
         }
     }
 
     fn poll_child(&mut self) {
         // Drain the channel first (handle borrowed), then apply the
-        // messages to log/progress state (self borrowed).
-        let mut pending: Vec<ChildMsg> = Vec::new();
-        {
+        // events to log/progress state (self borrowed).
+        let mut pending: Vec<PipelineEvent> = Vec::new();
+        let finished_code: Option<i32> = {
             let Some(handle) = self.child.as_mut() else {
                 return;
             };
             loop {
                 match handle.rx.try_recv() {
-                    Ok(msg @ (ChildMsg::Out(_) | ChildMsg::Err(_))) => pending.push(msg),
-                    Ok(ChildMsg::OutEof) => handle.out_eof = true,
-                    Ok(ChildMsg::ErrEof) => handle.err_eof = true,
+                    Ok(ev) => pending.push(ev),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        handle.out_eof = true;
-                        handle.err_eof = true;
-                        break;
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            let thread_done = handle
+                .thread
+                .as_ref()
+                .map(|t| t.is_finished())
+                .unwrap_or(true);
+            if thread_done {
+                // Channel drained above; one more pass in case the
+                // thread sent final events just before finishing.
+                loop {
+                    match handle.rx.try_recv() {
+                        Ok(ev) => pending.push(ev),
+                        Err(_) => break,
                     }
                 }
-            }
-        }
-        for msg in pending {
-            match msg {
-                ChildMsg::Out(line) => {
-                    if let Some((cur, tot)) = paths::parse_progress(&line) {
-                        if tot > 0 {
-                            self.progress_cur = cur;
-                            self.progress_tot = tot;
-                            self.status = Status::Progress(cur, tot);
-                        }
-                    } else {
-                        self.log(line);
+                let thread = handle.thread.take();
+                match thread.map(|t| t.join()) {
+                    Some(Ok(Ok(_))) => Some(0),
+                    Some(Ok(Err(PipelineError::Cancelled))) => Some(-1),
+                    Some(Ok(Err(e))) => {
+                        pending.push(PipelineEvent::Log(format!("[ERR] {e}")));
+                        Some(-1)
                     }
+                    _ => Some(-1),
                 }
-                ChildMsg::Err(line) => self.log(format!("[ERR] {line}")),
-                ChildMsg::OutEof | ChildMsg::ErrEof => {}
-            }
-        }
-        let (finished, code) = {
-            let Some(handle) = self.child.as_mut() else {
-                return;
-            };
-            if handle.exit_code.is_none() {
-                if let Ok(Some(status)) = handle.child.try_wait() {
-                    handle.exit_code = Some(status.code().unwrap_or(-1));
-                }
-            }
-            match handle.exit_code {
-                Some(code) if handle.out_eof && handle.err_eof => (true, code),
-                _ => (false, 0),
+            } else {
+                None
             }
         };
-        if finished {
+        for ev in pending {
+            match ev {
+                PipelineEvent::Log(line) => self.log(line),
+                PipelineEvent::Progress { cur, total } => {
+                    if total > 0 {
+                        self.progress_cur = cur;
+                        self.progress_tot = total;
+                        self.status = Status::Progress(cur, total);
+                    }
+                }
+            }
+        }
+        if let Some(code) = finished_code {
             self.child = None;
             self.status = Status::Done(code);
             if code == 0 {
@@ -725,41 +676,6 @@ impl UIState {
             });
         }
     }
-}
-
-fn spawn_reader<R: std::io::Read + Send + 'static>(
-    reader: R,
-    tx: Sender<ChildMsg>,
-    is_stdout: bool,
-) {
-    std::thread::spawn(move || {
-        let mut br = BufReader::new(reader);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match br.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let raw = String::from_utf8_lossy(&buf);
-                    let line = raw.trim_end_matches(['\r', '\n']).to_owned();
-                    let msg = if is_stdout {
-                        ChildMsg::Out(line)
-                    } else {
-                        ChildMsg::Err(line)
-                    };
-                    if tx.send(msg).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = tx.send(if is_stdout {
-            ChildMsg::OutEof
-        } else {
-            ChildMsg::ErrEof
-        });
-    });
 }
 
 /// Kill a child process tree (mirrors the PowerShell runner's
@@ -1576,22 +1492,23 @@ mod tests {
     }
 
     #[test]
-    fn cli_args_mirror_checkbox_inversions() {
+    fn config_mirrors_ui_state() {
         let mut s = state_with(4);
         s.base = String::new();
         s.source = "C:\\songs".into();
         s.output = "C:\\out".into();
         s.skip_duplicates = true;
         s.exclude_non_std = true;
-        let args = s.build_cli_args(Path::new("list.txt"));
-        assert!(args.contains(&"--source-dir".to_string()));
-        assert!(args.contains(&"--title-id".to_string()));
-        assert!(args.contains(&"0100BCA0135A0000".to_string()));
-        assert!(!args.contains(&"--allow-duplicates".to_string()));
-        assert!(!args.contains(&"--include-non-standard".to_string()));
-        assert!(!args.contains(&"--sync-to-sd".to_string()));
-        assert!(!args.contains(&"--base-read-assets-dir".to_string()));
-        assert!(!args.contains(&"--skip-preview-audio".to_string()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cfg = s.build_config(Path::new("list.txt"), cancel.clone());
+        assert_eq!(cfg.title_id, "0100BCA0135A0000");
+        assert_eq!(cfg.source_dir, PathBuf::from("C:\\songs"));
+        assert_eq!(cfg.output_dir, Some(PathBuf::from("C:\\out")));
+        assert!(!cfg.allow_duplicates);
+        assert!(!cfg.include_non_standard);
+        assert!(cfg.sync_to_sd.is_none());
+        assert!(cfg.base_read_assets_dir.is_none());
+        assert!(!cfg.skip_preview_audio);
 
         s.skip_duplicates = false;
         s.exclude_non_std = false;
@@ -1600,40 +1517,36 @@ mod tests {
         s.reset = true;
         s.base = "C:\\base".into();
         s.sd_sync = "E:\\".into();
-        let args = s.build_cli_args(Path::new("list.txt"));
-        for flag in [
-            "--allow-duplicates",
-            "--include-non-standard",
-            "--skip-preview-audio",
-            "--force",
-            "--reset",
-            "--sync-to-sd",
-            "--base-read-assets-dir",
-        ] {
-            assert!(args.contains(&flag.to_string()), "missing {flag}");
-        }
-        let sd_pos = args.iter().position(|a| a == "--sync-to-sd").unwrap();
-        assert_eq!(args[sd_pos + 1], "E:\\");
+        let cfg = s.build_config(Path::new("list.txt"), cancel.clone());
+        assert!(cfg.allow_duplicates);
+        assert!(cfg.include_non_standard);
+        assert!(cfg.skip_preview_audio);
+        assert!(cfg.force && cfg.reset);
+        assert_eq!(cfg.base_read_assets_dir, Some(PathBuf::from("C:\\base")));
+        assert_eq!(cfg.sync_to_sd, Some(PathBuf::from("E:\\")));
+        assert!(Arc::ptr_eq(cfg.cancel.as_ref().unwrap(), &cancel));
     }
 
     #[test]
-    fn game_version_args_and_base_omission() {
+    fn game_version_config_and_base_omission() {
         let mut s = state_with(4);
         s.base = exe_dir().join("switch_base_readassets").display().to_string();
-        let args = s.build_cli_args(Path::new("list.txt"));
-        assert!(args.contains(&"--game-version".to_string()));
-        assert!(args.contains(&"JP62".to_string()));
-        assert!(args.contains(&"--base-read-assets-dir".to_string()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cfg = s.build_config(Path::new("list.txt"), cancel.clone());
+        assert_eq!(cfg.game_version, GameVersion::Jp62);
+        assert_eq!(
+            cfg.base_read_assets_dir,
+            Some(exe_dir().join("switch_base_readassets"))
+        );
 
         s.game_version_preset = 2; // US7
-        let args = s.build_cli_args(Path::new("list.txt"));
-        assert!(args.contains(&"US7".to_string()));
-        assert!(!args.contains(&"--base-read-assets-dir".to_string()));
+        let cfg = s.build_config(Path::new("list.txt"), cancel.clone());
+        assert_eq!(cfg.game_version, GameVersion::Us7);
+        assert!(cfg.base_read_assets_dir.is_none());
 
         s.base = "C:\\custom".into();
-        let args = s.build_cli_args(Path::new("list.txt"));
-        assert!(args.contains(&"--base-read-assets-dir".to_string()));
-        assert!(args.contains(&"C:\\custom".to_string()));
+        let cfg = s.build_config(Path::new("list.txt"), cancel);
+        assert_eq!(cfg.base_read_assets_dir, Some(PathBuf::from("C:\\custom")));
     }
 
     #[test]

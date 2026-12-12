@@ -16,15 +16,139 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use converter_core::metadata::{
-    genre_no, is_excluded, is_excluded_candidate, normalize_title, song_id, strip_rich_tags,
-};
-use converter_core::slots::{allocate_with_initial_used, SlotError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use serde_json::{json, Map, Value};
 use unityfs::{read_bundle, write_bundle, BundleAsset, BundleData};
 
-use crate::args::{Args, GameVersion};
+use crate::metadata::{
+    genre_no, is_excluded, is_excluded_candidate, normalize_title, song_id, strip_rich_tags,
+};
 use crate::progress::Progress;
+use crate::slots::{allocate_with_initial_used, SlotError};
+
+/// Target game version; selects the standalone base ReadAssets folder
+/// (`switch_base_readassets[_jp7|_us7|_asia62]`) next to the executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameVersion {
+    Jp62,
+    Jp7,
+    Us7,
+    Asia62,
+}
+
+impl GameVersion {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Jp62 => "JP62",
+            Self::Jp7 => "JP7",
+            Self::Us7 => "US7",
+            Self::Asia62 => "ASIA62",
+        }
+    }
+
+    pub fn base_dir_name(&self) -> &'static str {
+        match self {
+            Self::Jp62 => "switch_base_readassets",
+            Self::Jp7 => "switch_base_readassets_jp7",
+            Self::Us7 => "switch_base_readassets_us7",
+            Self::Asia62 => "switch_base_readassets_asia62",
+        }
+    }
+
+    pub fn is_jp62(&self) -> bool {
+        matches!(self, Self::Jp62)
+    }
+}
+
+impl fmt::Display for GameVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One conversion run's configuration (mirrors the former CLI args;
+/// GUI builds it directly from its fields).
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub source_dir: PathBuf,
+    pub base_read_assets_dir: Option<PathBuf>,
+    pub output_dir: Option<PathBuf>,
+    pub title_id: String,
+    pub game_version: GameVersion,
+    pub start_unique_id: u32,
+    pub max_unique_id: u32,
+    pub start_cache_slot: u32,
+    pub max_slot_mb: u64,
+    pub max_parallel: u32,
+    pub pack_name: String,
+    pub credit_name: String,
+    pub dlc_key: String,
+    pub filter: String,
+    pub limit: u64,
+    pub tja_list_file: Option<PathBuf>,
+    pub reset: bool,
+    pub force: bool,
+    pub skip_preview_audio: bool,
+    pub allow_duplicates: bool,
+    pub include_non_standard: bool,
+    pub keep_external_songs: bool,
+    pub fast_mode: bool,
+    pub skip2p_fumen: bool,
+    pub skip_practice_csv: bool,
+    pub sync_to_sd: Option<PathBuf>,
+    /// Cooperative cancellation: when set, the run returns
+    /// `PipelineError::Cancelled` at the next per-song checkpoint.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            source_dir: PathBuf::new(),
+            base_read_assets_dir: None,
+            output_dir: None,
+            title_id: "0100BCA0135A0000".to_owned(),
+            game_version: GameVersion::Jp62,
+            start_unique_id: 0,
+            max_unique_id: 9999,
+            start_cache_slot: 1,
+            max_slot_mb: 3800,
+            max_parallel: 0,
+            pack_name: "shimix".to_owned(),
+            credit_name: "shimi".to_owned(),
+            dlc_key: "HkX8sA53LnJi".to_owned(),
+            filter: String::new(),
+            limit: 0,
+            tja_list_file: None,
+            reset: false,
+            force: false,
+            skip_preview_audio: false,
+            allow_duplicates: false,
+            include_non_standard: false,
+            keep_external_songs: false,
+            fast_mode: false,
+            skip2p_fumen: false,
+            skip_practice_csv: false,
+            sync_to_sd: None,
+            cancel: None,
+        }
+    }
+}
+
+/// Events streamed to the caller (GUI) during a run.
+#[derive(Debug, Clone)]
+pub enum PipelineEvent {
+    Log(String),
+    Progress { cur: u32, total: u32 },
+}
+
+macro_rules! pln {
+    ($tx:expr, $($arg:tt)*) => {{
+        let _ = $tx.send(PipelineEvent::Log(format!($($arg)*)));
+    }};
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -50,6 +174,8 @@ pub enum PipelineError {
     MissingBaseReadAssets(String),
     SourceDirNotFound(PathBuf),
     Slots(SlotError),
+    /// Cooperative cancellation via `Config::cancel`.
+    Cancelled,
     /// Malformed metadata bundle/JSON.
     Metadata(String),
     Io(std::io::Error),
@@ -72,6 +198,7 @@ impl fmt::Display for PipelineError {
                 write!(f, "SourceDir not found or not a directory: {}", p.display())
             }
             PipelineError::Slots(e) => write!(f, "{e}"),
+            PipelineError::Cancelled => write!(f, "conversion cancelled"),
             PipelineError::Metadata(m) => write!(f, "invalid metadata: {m}"),
             PipelineError::Io(e) => write!(f, "I/O error: {e}"),
             PipelineError::Bundle(e) => write!(f, "{e}"),
@@ -224,6 +351,7 @@ fn resolve_base_read_assets(
     candidate: Option<&Path>,
     exe: &Path,
     version: GameVersion,
+    tx: &std::sync::mpsc::Sender<PipelineEvent>,
 ) -> Result<PathBuf, PipelineError> {
     let mut search: Vec<PathBuf> = Vec::new();
     if let Some(c) = candidate {
@@ -252,7 +380,7 @@ fn resolve_base_read_assets(
         if p.join("musicdata.unity3d").is_file() {
             if let Some(c) = candidate {
                 if p != c {
-                    eprintln!(
+                    pln!(tx, 
                         "Warning: musicdata.unity3d was not found in '{}'; falling back to '{}'.",
                         c.display(),
                         p.display()
@@ -264,7 +392,7 @@ fn resolve_base_read_assets(
         if let Some(found) = find_musicdata_dir(p, 6) {
             if let Some(c) = candidate {
                 if found != c && *p != c {
-                    eprintln!(
+                    pln!(tx, 
                         "Warning: musicdata.unity3d was not found in '{}'; falling back to '{}'.",
                         c.display(),
                         found.display()
@@ -809,7 +937,7 @@ fn decrypt_steam_file(path: &Path) -> Result<String, PipelineError> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    converter_core::steam::decrypt(&bytes, &name)
+    crate::steam::decrypt(&bytes, &name)
         .map_err(|e| PipelineError::Metadata(format!("{}: {e}", path.display())))
 }
 
@@ -1032,7 +1160,7 @@ fn scan_slots(
 // TJA discovery
 // ---------------------------------------------------------------------
 
-fn discover_tja_files(args: &Args) -> Result<Vec<PathBuf>, PipelineError> {
+fn discover_tja_files(args: &Config) -> Result<Vec<PathBuf>, PipelineError> {
     let mut files: Vec<PathBuf> = Vec::new();
     if let Some(list) = opt_path(&args.tja_list_file) {
         if list.is_file() {
@@ -1159,7 +1287,7 @@ fn resolve_genre(song_dir: &Path, tja_genre: &str) -> i32 {
 /// TJA `GENRE:` header (the bridge's `pre_scan` does not carry genre;
 /// `ConvertAll` reads it from parsed TJA metadata). First match before
 /// `#START`/`COURSE:`, first 4096 bytes, same decoding as
-/// `converter_core::tja::quick_titles`.
+/// `crate::tja::quick_titles`.
 fn read_tja_genre(path: &Path) -> String {
     let Ok(mut file) = fs::File::open(path) else {
         return String::new();
@@ -1630,7 +1758,17 @@ fn fmt_mb(bytes: u64) -> String {
 // Pipeline
 // ---------------------------------------------------------------------
 
-pub fn run(args: &Args) -> Result<Summary, PipelineError> {
+fn is_cancelled(args: &Config) -> bool {
+    args.cancel
+        .as_ref()
+        .map(|c| c.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
+pub fn run(
+    args: &Config,
+    tx: &std::sync::mpsc::Sender<PipelineEvent>,
+) -> Result<Summary, PipelineError> {
     let timer = Instant::now();
 
     // --- validation (tja_to_switch.ps1:44-46; TitleId is new) ---
@@ -1661,24 +1799,28 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     let output_dir = opt_path(&args.output_dir)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| exe.join("switch_output"));
-    let base_read_assets =
-        resolve_base_read_assets(opt_path(&args.base_read_assets_dir), &exe, args.game_version)?;
+    let base_read_assets = resolve_base_read_assets(
+        opt_path(&args.base_read_assets_dir),
+        &exe,
+        args.game_version,
+        tx,
+    )?;
     let game_root = discover_game_root();
     let steam_read_assets = game_root
         .join("Taiko no Tatsujin Rhythm Festival_Data")
         .join("StreamingAssets")
         .join("ReadAssets");
 
-    println!(
+    pln!(tx, 
         "=== {} Converter (Standalone Parallel Cache Mode / x{max_parallel}) - By {} ===",
         args.pack_name, args.credit_name
     );
-    println!("Source TJA Dir     : {}", args.source_dir.display());
-    println!("Base ReadAssets Dir: {}", base_read_assets.display());
-    println!("Output Root Dir    : {}", output_dir.display());
-    println!("Title ID           : {}", args.title_id);
-    println!("Game Version       : {}", args.game_version);
-    println!(
+    pln!(tx, "Source TJA Dir     : {}", args.source_dir.display());
+    pln!(tx, "Base ReadAssets Dir: {}", base_read_assets.display());
+    pln!(tx, "Output Root Dir    : {}", output_dir.display());
+    pln!(tx, "Title ID           : {}", args.title_id);
+    pln!(tx, "Game Version       : {}", args.game_version);
+    pln!(tx, 
         "Cache Slots        : SDCache.{:04}.. (Max {} MB/slot)",
         args.start_cache_slot, args.max_slot_mb
     );
@@ -1710,7 +1852,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     } else {
         base_read_assets.clone()
     };
-    println!(
+    pln!(tx, 
         "Loading metadata bundles from: {} ({})",
         load_dir.display(),
         if use_existing_out {
@@ -1765,7 +1907,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                     && obj_i64(it, "Id").is_some_and(|id| removed_uids.contains(&id)))
             });
         }
-        println!(
+        pln!(tx, 
             "Standalone mode: stripped {} external cache song(s), kept {} base song(s).",
             removed_ids.len(),
             mi.items.len()
@@ -1880,12 +2022,12 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         wd.items.push(Value::Object(obj));
                         added += 1;
                     }
-                    println!(
+                    pln!(tx, 
                         "Merged {added} missing UI word entries from Steam ReadAssets (search UI enabled)."
                     );
                 }
                 Err(e) => {
-                    eprintln!("Warning: Failed to merge Steam newwordlist.bin UI keys: {e}");
+                    pln!(tx, "Warning: Failed to merge Steam newwordlist.bin UI keys: {e}");
                 }
             }
         }
@@ -1991,11 +2133,11 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
             write_metadata_bundles(&custom_base, &mi, &sd, &wd, &ip, &base_music)
         })();
         match cache_result {
-            Ok(()) => println!(
+            Ok(()) => pln!(tx, 
                 "Saved clean standalone base readassets to: {}",
                 custom_base.display()
             ),
-            Err(e) => eprintln!("Warning: Failed to cache standalone base readassets: {e}"),
+            Err(e) => pln!(tx, "Warning: Failed to cache standalone base readassets: {e}"),
         }
     }
 
@@ -2067,8 +2209,8 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     // --- discovery (554-575) ---
     let tja_files = discover_tja_files(args)?;
     let total_count = tja_files.len();
-    println!("Found {total_count} TJA file(s) to convert (Parallelism: x{max_parallel}).");
-    let mut progress = Progress::new(total_count);
+    pln!(tx, "Found {total_count} TJA file(s) to convert (Parallelism: x{max_parallel}).");
+    let mut progress = Progress::new(total_count, Some(tx.clone()));
 
     let mut converted_count = 0usize;
     let mut skipped_existing = 0usize;
@@ -2099,6 +2241,10 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
             // Pre-scan in chunks (bridge parallelizes internally).
             let mut pre_items: Vec<PreScanItem> = Vec::with_capacity(total_count);
             for chunk in tja_files.chunks(512) {
+                if is_cancelled(args) {
+                    phase_error = Some(PipelineError::Cancelled);
+                    break;
+                }
                 let paths: Vec<Value> = chunk.iter().map(|p| json!(p.to_string_lossy())).collect();
                 match client.request(json!({
                     "op": "pre_scan",
@@ -2143,13 +2289,13 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                     if !args.include_non_standard
                         && is_excluded(&excluded_dir_part(&args.source_dir, &tja_path), "")
                     {
-                        println!("[Exclude] '{base_name}' (special mode / dojo / tower)");
+                        pln!(tx, "[Exclude] '{base_name}' (special mode / dojo / tower)");
                         excluded_count += 1;
                         progress.inc();
                         continue;
                     }
                     if let Some(err) = &pre.error {
-                        eprintln!(
+                        pln!(tx, 
                             "Warning: Failed during pre-check '{}': {err}",
                             tja_path.display()
                         );
@@ -2173,7 +2319,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                                         .join(format!("{preview_file_name}.acb"))
                                         .is_file();
                                 if scan.existing_files.contains_key(&exist_bundle) && preview_ok {
-                                    println!(
+                                    pln!(tx, 
                                     "[Skip] '{base_name}' ({song_id} / uid={exist_uid}) is already converted."
                                 );
                                     skipped_existing += 1;
@@ -2190,7 +2336,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         && ((!norm_ja.is_empty() && existing_titles.contains(&norm_ja))
                             || (!norm_en.is_empty() && existing_titles.contains(&norm_en)))
                     {
-                        println!(
+                        pln!(tx, 
                             "[Skip Duplicate] '{base_name}' (title='{}')",
                             pre.titles.t_default
                         );
@@ -2206,7 +2352,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                     // declared wave always skips. Mirrored here.
                     let wave_path = song_dir.join(&pre.wave);
                     if !wave_path.is_file() {
-                        eprintln!(
+                        pln!(tx, 
                             "Warning: Skipping '{}' (audio file '{}' not found)",
                             tja_path.file_name().unwrap_or_default().to_string_lossy(),
                             pre.wave
@@ -2228,7 +2374,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         {
                             Some(u) => u,
                             None => {
-                                eprintln!(
+                                pln!(tx, 
                                     "Warning: Failed during pre-check '{}': existing entry for {song_id} has no valid uniqueId",
                                     tja_path.display()
                                 );
@@ -2269,7 +2415,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                                 u
                             }
                             None => {
-                                eprintln!(
+                                pln!(tx, 
                                     "Warning: Failed during pre-check '{}': No free UniqueId slots remaining (max={}). Increase -MaxUniqueId.",
                                     tja_path.display(),
                                     args.max_unique_id
@@ -2311,6 +2457,10 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                 }
                 let mut wk_idx = 0usize;
                 while phase_error.is_none() && wk_idx < work_items.len() {
+                    if is_cancelled(args) {
+                        phase_error = Some(PipelineError::Cancelled);
+                        break;
+                    }
                     let end = (wk_idx + 16).min(work_items.len());
                     let chunk = &work_items[wk_idx..end];
                     let items: Vec<Value> = chunk
@@ -2376,7 +2526,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                             };
                             if !args.include_non_standard && (is_excl || genre_no < 0) {
                                 let wk = &work_items[idx];
-                                println!(
+                                pln!(tx, 
                                     "[Exclude] '{}' (unsupported or unknown genre: '{}')",
                                     wk.base_name, wk.genre
                                 );
@@ -2400,7 +2550,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                             match build {
                                 Ok(bundle_size) => {
                                     let wk = &work_items[idx];
-                                    println!(
+                                    pln!(tx, 
                                         "[{}/{}] Converted '{}' -> {} (uid={}, {})",
                                         progress.next_cur(),
                                         total_count,
@@ -2419,7 +2569,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                                 Err(e) => {
                                     // ConvertAll reports per-song failures
                                     // on stdout (UnityFsHelper.cs:1315).
-                                    println!(
+                                    pln!(tx, 
                                         "Failed to convert '{}': {e}",
                                         work_items[idx].tja_path.display()
                                     );
@@ -2428,13 +2578,13 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                             progress.inc();
                         } else if excluded {
                             if !err_msg.is_empty() {
-                                println!("{err_msg}");
+                                pln!(tx, "{err_msg}");
                             }
                             excluded_count += 1;
                             progress.inc();
                         } else {
                             if !err_msg.is_empty() {
-                                println!("{err_msg}");
+                                pln!(tx, "{err_msg}");
                             }
                             progress.inc();
                         }
@@ -2707,7 +2857,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
     }
 
     // --- write metadata bundles (889-891) ---
-    println!(
+    pln!(tx, 
         "Packing ReadAssets UnityFS bundles in parallel ({} total songs)...",
         mi.items.len()
     );
@@ -2727,17 +2877,17 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                 .to_owned()
         }
     };
-    println!(
+    pln!(tx, 
         "Done in {elapsed_text}s (x{max_parallel})! Newly converted: {converted_count}, \
          Skipped(existing): {skipped_existing}, Skipped(duplicate): {duplicate_count}, \
          Excluded(genre/dojo): {excluded_count}"
     );
-    println!(
+    pln!(tx, 
         "  RomFS  : {}\\atmosphere\\contents\\{}",
         output_dir.display(),
         args.title_id
     );
-    println!("  Caches :");
+    pln!(tx, "  Caches :");
     let mut summary_slots: Vec<u32> = Vec::new();
     for (slot_num, bytes) in &scan.used {
         let s_dir = cache_root.join(format!("SDCache.{slot_num:04}"));
@@ -2748,7 +2898,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         .count()
                 })
                 .unwrap_or(0);
-            println!(
+            pln!(tx, 
                 "    SDCache.{slot_num:04} : {cnt} file(s), {} MB",
                 fmt_mb(*bytes)
             );
@@ -2778,7 +2928,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
             .join("atmosphere")
             .join("contents")
             .join(&args.title_id);
-        println!(
+        pln!(tx, 
             "Syncing atmosphere RomFS to Switch SD ({}) via robocopy /MT:16...",
             sd_atmo.display()
         );
@@ -2788,7 +2938,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
             .args(["/E", "/XO", "/MT:16", "/NFL", "/NDL", "/NJH"])
             .status()?;
         let _ = status; // robocopy exit codes 0-7 are success-ish; PowerShell script ignores it.
-        println!(
+        pln!(tx, 
             "SD Sync completed! (Note: Import Cache Data\\SDCache.XXXX via JKSV or DBI MTP Responder.)"
         );
     }

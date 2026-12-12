@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/unityfs", "crates/converter-core", "crates/cli", "crates/gui"]
+members = ["crates/unityfs", "crates/converter-core", "crates/gui"]
 
 [workspace.package]
 edition = "2021"

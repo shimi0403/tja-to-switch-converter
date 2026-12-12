@@ -3,7 +3,6 @@
   Build the double-clickable release layout:
     dist\tja-to-switch-win-x64\
       tja-to-switch-gui.exe   (double-click this one)
-      tja-to-switch.exe
       Bridge.exe              (.NET apphost, launched directly)
       Bridge.dll + Bridge.runtimeconfig.json
 
@@ -35,8 +34,7 @@ try {
     Pop-Location
 }
 
-Write-Host "== copy Rust executables =="
-Copy-Item (Join-Path $root "target\release\tja-to-switch.exe") $OutDir -Force
+Write-Host "== copy Rust executable =="
 Copy-Item (Join-Path $root "target\release\tja-to-switch-gui.exe") $OutDir -Force
 
 Write-Host ""

@@ -3,16 +3,20 @@
 //! with `^PROGRESS:(\d+)/(\d+)$`).
 
 use std::io::Write;
+use std::sync::mpsc::Sender;
+
+use crate::pipeline::PipelineEvent;
 
 #[derive(Debug, Clone)]
 pub struct Progress {
     cur: usize,
     total: usize,
+    tx: Option<Sender<PipelineEvent>>,
 }
 
 impl Progress {
-    pub fn new(total: usize) -> Self {
-        Progress { cur: 0, total }
+    pub fn new(total: usize, tx: Option<Sender<PipelineEvent>>) -> Self {
+        Progress { cur: 0, total, tx }
     }
 
     pub fn cur(&self) -> usize {
@@ -24,11 +28,22 @@ impl Progress {
         self.cur + 1
     }
 
-    /// Advance by one song and print `PROGRESS:cur/total`.
+    /// Advance by one song and report `PROGRESS:cur/total` (event
+    /// when a channel is attached, stdout line otherwise).
     pub fn inc(&mut self) -> usize {
         self.cur += 1;
-        println!("{}", format_progress(self.cur, self.total));
-        let _ = std::io::stdout().flush();
+        match &self.tx {
+            Some(tx) => {
+                let _ = tx.send(PipelineEvent::Progress {
+                    cur: self.cur as u32,
+                    total: self.total as u32,
+                });
+            }
+            None => {
+                println!("{}", format_progress(self.cur, self.total));
+                let _ = std::io::stdout().flush();
+            }
+        }
         self.cur
     }
 }
@@ -45,7 +60,7 @@ mod tests {
     fn format_matches_gui_regex() {
         assert_eq!(format_progress(3, 10), "PROGRESS:3/10");
         assert_eq!(format_progress(0, 0), "PROGRESS:0/0");
-        let mut p = Progress::new(2);
+        let mut p = Progress::new(2, None);
         assert_eq!(p.next_cur(), 1);
         assert_eq!(p.inc(), 1);
         assert_eq!(p.inc(), 2);
