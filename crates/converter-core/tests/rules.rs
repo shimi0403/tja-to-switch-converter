@@ -157,6 +157,36 @@ fn quick_titles_decoding_and_limits() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn quick_titles_japanese_comment_line_does_not_panic() {
+    // Regression (fix round 1, Critical 1): a `//` comment line with
+    // Japanese text before the TITLE lines must not panic prefix checks.
+    let dir = temp_dir("quick-nonascii-comment");
+    let path = dir.join("comment.tja");
+    fs::write(
+        &path,
+        "// コメントです\nTITLEJA:タイトル曲\nTITLEEN:Title\n",
+    )
+    .unwrap();
+
+    let ja = quick_titles(std::slice::from_ref(&path), false);
+    assert_eq!(ja.get(&path).map(String::as_str), Some("タイトル曲"));
+    let en = quick_titles(std::slice::from_ref(&path), true);
+    assert_eq!(en.get(&path).map(String::as_str), Some("Title"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn normalize_title_non_ascii_after_lt_does_not_panic() {
+    // Regression (fix round 1, Critical 2): `<` followed by non-ASCII
+    // text is not a rich-text tag (source regex tag names are ASCII),
+    // so it survives stripping and NFKC unchanged.
+    assert_eq!(normalize_title("<あ>"), "<あ>");
+    assert_eq!(normalize_title("<π>hello"), "<π>hello");
+    assert_eq!(normalize_title("題<あいことば>です"), "題<あいことば>です");
+}
+
 const CAP: u64 = 3800 * 1024 * 1024;
 
 #[test]

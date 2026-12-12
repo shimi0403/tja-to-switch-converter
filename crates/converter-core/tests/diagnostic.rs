@@ -1,19 +1,29 @@
-//! Opt-in song-ID parity check (Task 3, Step 7).
+//! Opt-in FileHash-vs-MurmurHash2 diagnostic (Task 3, Step 7,
+//! re-scoped in fix round 1). This is NOT a PowerShell-vs-Rust parity
+//! check: running the old tool end-to-end and comparing its output
+//! tree/IDs against the Rust pipeline is the Task 6 parity script's
+//! job, and no PowerShell is wired into this Rust test.
 //!
 //! Gated by `TJA_BASE_DIR` (tree of `.tja` files) and `BRIDGE_DLL`
 //! (path to the built `Bridge.dll`, or a bridge executable). Skips
 //! cleanly when either env var is unset; run with `-- --ignored`.
 //!
-//! What is compared: the bridge `pre_scan` `file_hash`
-//! (`TjaSongInfo.FileHash`), formatted through
-//! `SongId::from_file_hash`, against the bridge `compute_hash` result
-//! (MurmurHash2 over the raw bytes — the old GUI's
-//! `ComputeSongIdsParallel` path) formatted with the PowerShell CLI's
-//! own expression (`"tja" + ("{0:x8}" -f [uint32]$hash)`,
-//! `tja_to_switch.ps1:608-609`). Invoking the full PowerShell converter
-//! just to read its IDs would need a complete game/output setup, so
-//! its formatting expression is replicated here instead; see
-//! task-3-report.md.
+//! Premise under test: `TjaSongInfo.FileHash` (bridge `pre_scan`)
+//! equals MurmurHash2 over the raw file bytes (bridge `compute_hash`,
+//! the old GUI's `ComputeSongIdsParallel` path). That premise is
+//! UNVERIFIED — neither the bridge README (`compute_hash` is
+//! "diagnostic only"; song IDs come from `pre_scan`) nor the sources
+//! state that `FileHash` is defined as MurmurHash2 of the raw bytes.
+//! A mismatch here therefore does not by itself prove either side
+//! wrong; it only reports that the two hashes disagree on the given
+//! files.
+//!
+//! What is compared: both hashes formatted as `tja{hash:08x}` —
+//! `pre_scan` via `SongId::from_file_hash`, `compute_hash` via the
+//! PowerShell CLI's own formatting expression
+//! (`"tja" + ("{0:x8}" -f [uint32]$hash)`, `tja_to_switch.ps1:608-609`)
+//! replicated in this test. The formatting assertion is unchanged
+//! from Step 7.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -94,7 +104,7 @@ fn run_bridge(bridge_dll: &str, req1: Value, req2: Value) -> (Value, Value) {
 
 #[test]
 #[ignore = "requires TJA_BASE_DIR and BRIDGE_DLL env vars"]
-fn song_ids_match_old_tool() {
+fn file_hash_matches_murmur_diagnostic() {
     let (Ok(base), Ok(bridge)) = (std::env::var("TJA_BASE_DIR"), std::env::var("BRIDGE_DLL"))
     else {
         eprintln!("TJA_BASE_DIR or BRIDGE_DLL unset; skipping");
@@ -161,17 +171,17 @@ fn song_ids_match_old_tool() {
             mismatches.push(format!("{path}: missing compute_hash"));
             continue;
         };
-        // Rust side: SongId formatting of the pre_scan FileHash.
-        let rust_id = SongId::from_file_hash(*hash as u32).0;
-        // Old side: PowerShell CLI expression over the MurmurHash2 hash.
-        let old_id = format!("tja{mhash:08x}");
-        if rust_id != old_id {
-            mismatches.push(format!("{path}: rust={rust_id} old={old_id}"));
+        // pre_scan side: SongId formatting of the FileHash.
+        let file_id = SongId::from_file_hash(*hash as u32).0;
+        // MurmurHash2 side: PowerShell CLI formatting expression.
+        let murmur_id = format!("tja{mhash:08x}");
+        if file_id != murmur_id {
+            mismatches.push(format!("{path}: file_hash={file_id} murmur={murmur_id}"));
         }
     }
     assert!(
         mismatches.is_empty(),
-        "{} song ID mismatch(es):\n{}",
+        "{} FileHash/MurmurHash2 mismatch(es):\n{}",
         mismatches.len(),
         mismatches.join("\n")
     );

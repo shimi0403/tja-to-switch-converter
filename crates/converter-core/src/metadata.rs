@@ -9,6 +9,18 @@
 //! - [`is_excluded`] takes the already-derived directory part (the
 //!   source-relative directory of `IsExcluded`, or its parent/grandparent
 //!   fallback) plus the TJA genre string.
+//!
+//! Caller-loop trap for genre resolution (`ResolveGenreNo`,
+//! `UnityFsHelper.cs:1046-1074`): the source iterates candidates
+//! `[parentFolderName, tjaGenre, folderName]` and per candidate does
+//! whitespace → `continue` (skip), excluded-token → `return -1`
+//! immediately (later candidates are NOT tried), match → `return code`.
+//! The pinned [`genre_no`] collapses excluded-stop and no-match to the
+//! same `-1` for a single candidate, so a caller loop of "first
+//! `genre_no >= 0` wins" is wrong: `["08 pop", "J-POP"]` resolves to
+//! `-1` in the source but to `0` under the naive loop. Callers must
+//! apply [`is_excluded_candidate`] per candidate, in order, and stop
+//! on `true`.
 
 use std::fmt;
 
@@ -49,7 +61,13 @@ fn tag_end(text: &str, lt: usize) -> Option<usize> {
     let after_lt = &text[lt + 1..];
     let after_lt = after_lt.strip_prefix('/').unwrap_or(after_lt);
     for name in TAG_NAMES {
-        if after_lt.len() >= name.len() && after_lt[..name.len()].eq_ignore_ascii_case(name) {
+        // `get` (not slicing): name.len() may fall mid-char when `<` is
+        // followed by non-ASCII text, which is simply not a tag. Once
+        // `head` ASCII-matches `name`, slicing at name.len() is safe.
+        if let Some(head) = after_lt.get(..name.len()) {
+            if !head.eq_ignore_ascii_case(name) {
+                continue;
+            }
             let rest = &after_lt[name.len()..];
             if let Some(stripped) = rest.strip_prefix('>') {
                 return Some(text.len() - stripped.len());
@@ -173,9 +191,28 @@ fn starts_with_word_boundary_code(raw: &str, code: &str) -> bool {
     }
 }
 
+/// Excluded-token predicate of `ResolveGenreNo`
+/// (`ExcludedGenreTokenRegex`, `UnityFsHelper.cs:1006`, applied at
+/// line 1056): `(taiko\s*tower|live\s*festival|道場|段位|dan-?i|dojo|tower|^08\b|^10\b)`,
+/// case-insensitive. In the source loop a candidate matching this
+/// returns `-1` immediately without trying later candidates — see the
+/// module-level caller-loop trap note. Whitespace-only candidates
+/// match nothing here; the source still skips them explicitly
+/// (`continue`) before this check.
+pub fn is_excluded_candidate(candidate: &str) -> bool {
+    contains_excluded(&candidate.to_lowercase())
+        || starts_with_word_boundary_code(candidate, "08")
+        || starts_with_word_boundary_code(candidate, "10")
+}
+
 /// `IsExcluded` reduced to its two tested strings: the directory part
 /// derived from the TJA path, and the TJA genre. Whitespace-only genre
 /// is skipped, as in the source.
+///
+/// Note this uses `ExcludedRegex` (`UnityFsHelper.cs:1005`), which —
+/// unlike the genre token regex — has no `^08\b`/`^10\b` anchors. It
+/// answers the exclusion gate only; genre resolution additionally
+/// needs [`is_excluded_candidate`] per candidate.
 pub fn is_excluded(dir_part: &str, tja_genre: &str) -> bool {
     if contains_excluded(&dir_part.to_lowercase()) {
         return true;
@@ -189,15 +226,18 @@ pub fn is_excluded(dir_part: &str, tja_genre: &str) -> bool {
 /// One candidate through `ResolveGenreNo`'s steps
 /// (UnityFsHelper.cs:1043-1075). Returns -1 for excluded tokens and for
 /// no match.
+///
+/// Trap: for a single candidate this collapses the source's two
+/// distinct `-1` outcomes — excluded-token (stop the whole resolution)
+/// and no-match (try the next candidate). Multi-candidate callers must
+/// follow the source loop (see module docs): skip whitespace
+/// candidates, stop with `-1` on [`is_excluded_candidate`], otherwise
+/// take the first `genre_no >= 0`.
 pub fn genre_no(candidate: &str) -> i32 {
     if candidate.trim().is_empty() {
         return -1;
     }
-    let lower = candidate.to_lowercase();
-    if contains_excluded(&lower)
-        || starts_with_word_boundary_code(candidate, "08")
-        || starts_with_word_boundary_code(candidate, "10")
-    {
+    if is_excluded_candidate(candidate) {
         return -1;
     }
 
@@ -305,7 +345,7 @@ fn skip_ws(s: &str, require_one: bool) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_rich_tags;
+    use super::{genre_no, is_excluded_candidate, strip_rich_tags};
 
     #[test]
     fn strip_tags_cases() {
@@ -323,5 +363,54 @@ mod tests {
         assert_eq!(strip_rich_tags("<font >"), "<font >");
         assert_eq!(strip_rich_tags("plain"), "plain");
         assert_eq!(strip_rich_tags("  trimmed  "), "trimmed");
+        // `<` followed by non-ASCII text: not a tag, and no panic
+        // (fix round 1, Critical 2).
+        assert_eq!(strip_rich_tags("<あ>"), "<あ>");
+        assert_eq!(strip_rich_tags("<π>hello"), "<π>hello");
+        assert_eq!(strip_rich_tags("題<あいことば>です"), "題<あいことば>です");
+    }
+
+    /// The `ResolveGenreNo` caller loop (UnityFsHelper.cs:1053-1074)
+    /// built from the pinned single-candidate API.
+    fn resolve_like_csharp(candidates: &[&str]) -> i32 {
+        for raw in candidates {
+            if raw.trim().is_empty() {
+                continue; // whitespace candidate: skip
+            }
+            if is_excluded_candidate(raw) {
+                return -1; // excluded token: stop, do not try later candidates
+            }
+            let no = genre_no(raw);
+            if no >= 0 {
+                return no;
+            }
+        }
+        -1
+    }
+
+    #[test]
+    fn excluded_candidate_token_predicate() {
+        assert!(is_excluded_candidate("08 pop"));
+        assert!(is_excluded_candidate("08"));
+        assert!(is_excluded_candidate("10 something"));
+        assert!(is_excluded_candidate("道場"));
+        assert!(is_excluded_candidate("Taiko Tower"));
+        // `^08\b` needs a word boundary: "08pop" is not an excluded token.
+        assert!(!is_excluded_candidate("08pop"));
+        assert!(!is_excluded_candidate("01 pop"));
+        assert!(!is_excluded_candidate("J-POP"));
+        assert!(!is_excluded_candidate(""));
+        assert!(!is_excluded_candidate("   "));
+    }
+
+    #[test]
+    fn genre_caller_loop_excluded_stop_and_whitespace_skip() {
+        // Source: -1 (excluded token stops). Naive "first >= 0" loop: 0.
+        assert_eq!(resolve_like_csharp(&["08 pop", "J-POP"]), -1);
+        // Whitespace candidate is skipped, next candidate resolves.
+        assert_eq!(resolve_like_csharp(&["  ", "J-POP"]), 0);
+        // No-match candidate falls through to the next candidate.
+        assert_eq!(resolve_like_csharp(&["unknown", "アニメ"]), 1);
+        assert_eq!(resolve_like_csharp(&["", "   "]), -1);
     }
 }

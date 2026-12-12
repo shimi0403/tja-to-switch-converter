@@ -86,7 +86,10 @@ fn read_quick_title(path: &PathBuf, prefer_english: bool) -> Option<String> {
 }
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
-    s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    // `get` (not slicing): prefix.len() may fall mid-char on non-ASCII
+    // lines (e.g. Japanese `//` comments), which must simply not match.
+    s.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
 }
 
 /// Split like .NET `StringReader.ReadLine`: terminators `\r\n`, `\n`, `\r`.
