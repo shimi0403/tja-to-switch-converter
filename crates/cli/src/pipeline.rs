@@ -1038,8 +1038,8 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, PipelineError> {
     }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() * 3 / 4 + 3);
-    let mut chunks = bytes.chunks_exact(4);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = bytes.as_chunks::<4>();
+    for chunk in chunks {
         let pad = chunk.iter().filter(|&&c| c == b'=').count();
         if pad > 2 {
             return Err(PipelineError::Bridge(
@@ -1064,7 +1064,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, PipelineError> {
             out.push(acc as u8);
         }
     }
-    if !chunks.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err(PipelineError::Bridge(
             "truncated base64 in bridge response".to_owned(),
         ));
@@ -1814,7 +1814,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         }
                     } else {
                         let mut found: Option<u32> = None;
-                        let mut c = next_uid.max(0);
+                        let mut c = next_uid;
                         loop {
                             if c > args.max_unique_id {
                                 break;

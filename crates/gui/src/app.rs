@@ -123,7 +123,7 @@ fn default_parallel() -> u32 {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    (cores.min(12)).max(1) as u32
+    cores.clamp(1, 12) as u32
 }
 
 impl UIState {

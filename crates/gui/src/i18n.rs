@@ -191,7 +191,7 @@ fn lookup<'a>(entries: &'static [(&'static str, &'static str)], key: &'a str) ->
 
 /// `Tr` of the PowerShell GUI: string for the current language,
 /// falling back to the key itself when missing.
-pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
+pub fn tr(lang: Lang, key: &str) -> &str {
     match lang {
         Lang::Ja => lookup(JA_ENTRIES, key),
         Lang::En => lookup(EN_ENTRIES, key),
@@ -200,7 +200,7 @@ pub fn tr<'a>(lang: Lang, key: &'a str) -> &'a str {
 
 /// `LogTr` of the PowerShell GUI: log lines always come from the
 /// English map, regardless of the UI language.
-pub fn log_tr<'a>(key: &'a str) -> &'a str {
+pub fn log_tr(key: &str) -> &str {
     lookup(EN_ENTRIES, key)
 }
 
