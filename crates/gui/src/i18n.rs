@@ -4,15 +4,11 @@
 //! The dictionaries are fully split: Japanese screens show only
 //! Japanese and English screens only English (no bilingual labels).
 //!
-//! The PowerShell dictionaries differ in one place: the eight log-only
-//! keys (`LogLoaded`, `LogUnconv`, `LogDoneOk`, `LogDoneCode`,
-//! `LogStopped`, `WarnTjaNotFound`, `WarnNoHash`, `WarnMusicFail`)
-//! exist only in the English map there, because logs are read through
-//! `LogTr`, which reads only English. Here both maps carry every key
-//! (so key parity is checkable), and [`log_tr`] still reads only the
-//! English map. The Japanese log entries are therefore never shown;
-//! they are phrased without English words so the language-split tests
-//! below hold for every value in both maps.
+//! The eight log-only keys (`LogLoaded`, `LogUnconv`, `LogDoneOk`,
+//! `LogDoneCode`, `LogStopped`, `WarnTjaNotFound`, `WarnNoHash`,
+//! `WarnMusicFail`) exist only in the English map, exactly as in the
+//! PowerShell dictionaries: logs are read through [`log_tr`], which
+//! reads only English, so Japanese log entries would never be shown.
 //!
 //! Placeholders keep the PowerShell `-f` form (`{0}`, `{1}`); callers
 //! substitute with `str::replace`.
@@ -82,11 +78,6 @@ const JA_ENTRIES: &[(&str, &str)] = &[
     ("InfoTitle", "情報"),
     ("NoOutDir", "出力フォルダがまだ作成されていません: {0}"),
     ("NoCacheDir", "キャッシュフォルダがまだ作成されていません: {0}"),
-    ("LogLoaded", "[情報] {0} 件を読み込みました。"),
-    ("LogUnconv", "[情報] 未変換の曲を {0} 件選択しました。"),
-    ("LogDoneOk", "=== 変換が正常に完了しました ==="),
-    ("LogDoneCode", "=== プロセスが終了しました (終了コード: {0}) ==="),
-    ("LogStopped", "[情報] ユーザーにより中止されました。"),
     ("LblLang", "言語:"),
     ("LangJa", "日本語"),
     ("LangEn", "英語"),
@@ -97,9 +88,6 @@ const JA_ENTRIES: &[(&str, &str)] = &[
     ("BrowseBase", "ベースアセットを含むフォルダを選択"),
     ("BrowseOutput", "出力先フォルダを選択"),
     ("BrowseSD", "SDカードのルート (例: E:\\) を選択"),
-    ("WarnTjaNotFound", "[警告] 譜面フォルダが見つかりません: {0}"),
-    ("WarnNoHash", "[警告] 変換状況の確認に必要な機能を利用できないため、未変換の検出をスキップします。"),
-    ("WarnMusicFail", "[警告] データファイルの読み込みに失敗しました: {0}"),
 ];
 
 /// English strings (`tja_to_switch_gui.ps1:550-613`).
@@ -220,16 +208,42 @@ pub fn contains_japanese(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Log-only keys exist only in the English map (see module docs).
+    const LOG_ONLY_KEYS: [&str; 8] = [
+        "LogLoaded",
+        "LogUnconv",
+        "LogDoneOk",
+        "LogDoneCode",
+        "LogStopped",
+        "WarnTjaNotFound",
+        "WarnNoHash",
+        "WarnMusicFail",
+    ];
+
     #[test]
-    fn every_key_exists_in_both_maps() {
+    fn every_key_exists_in_both_maps_except_log_only() {
         let ja = ja_map();
         let en = en_map();
-        assert_eq!(ja.len(), en.len(), "ja/en key counts differ");
+        assert_eq!(
+            ja.len() + LOG_ONLY_KEYS.len(),
+            en.len(),
+            "ja/en key counts differ beyond the log-only keys"
+        );
         for key in ja.keys() {
             assert!(en.contains_key(*key), "key {key} missing from en map");
         }
         for key in en.keys() {
-            assert!(ja.contains_key(*key), "key {key} missing from ja map");
+            assert!(
+                ja.contains_key(*key) || LOG_ONLY_KEYS.contains(key),
+                "key {key} missing from ja map"
+            );
+        }
+        for key in LOG_ONLY_KEYS {
+            assert!(!ja.contains_key(key), "log-only key {key} in ja map");
+            assert!(
+                en.contains_key(key),
+                "log-only key {key} missing from en map"
+            );
         }
     }
 
@@ -267,26 +281,16 @@ mod tests {
     fn log_values_are_read_only_from_the_english_map() {
         let en = en_map();
         let ja = ja_map();
-        for key in [
-            "LogLoaded",
-            "LogUnconv",
-            "LogDoneOk",
-            "LogDoneCode",
-            "LogStopped",
-            "WarnTjaNotFound",
-            "WarnNoHash",
-            "WarnMusicFail",
-        ] {
+        for key in LOG_ONLY_KEYS {
             assert_eq!(log_tr(key), en[key], "log_tr({key}) must read the en map");
-            assert_ne!(
-                log_tr(key),
-                ja[key],
-                "log_tr({key}) must not read the ja map"
+            assert!(
+                !ja.contains_key(key),
+                "log-only key {key} must not exist in the ja map"
             );
+            // tr() in Japanese mode falls back to the key itself,
+            // proving there is no Japanese log value to read.
+            assert_eq!(tr(Lang::Ja, key), key);
         }
-        // tr() in Japanese mode returns the ja value, proving log_tr
-        // above really is a different source than the ja map.
-        assert_eq!(tr(Lang::Ja, "LogLoaded"), ja["LogLoaded"]);
         assert_eq!(tr(Lang::En, "LogLoaded"), en["LogLoaded"]);
     }
 }

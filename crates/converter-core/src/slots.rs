@@ -9,11 +9,12 @@
 //! error, never a wrap.
 //!
 //! The PowerShell script also skips over pre-existing full slots before
-//! assigning (it knows the bytes already on disk). [`allocate`] treats
-//! the start slot as empty; [`allocate_with_initial_used`] takes the
-//! bytes already on disk per slot (the incremental-run case,
-//! `tja_to_switch.ps1:518-552,758-765`) and mirrors the script exactly,
-//! including the initial skip of slots already at/over the cap.
+//! assigning (it knows the bytes already on disk).
+//! [`allocate_with_initial_used`] takes the bytes already on disk per
+//! slot (the incremental-run case, `tja_to_switch.ps1:518-552,758-765`)
+//! and mirrors the script exactly, including the initial skip of slots
+//! already at/over the cap. With no pre-existing bytes it reduces to
+//! the plain greedy pack.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -42,32 +43,7 @@ impl fmt::Display for SlotError {
 
 impl std::error::Error for SlotError {}
 
-pub fn allocate(bundle_sizes: &[u64], cap_mb: u64, start: u32) -> Result<Vec<u32>, SlotError> {
-    if !(1..=98).contains(&start) {
-        return Err(SlotError::InvalidStart(start));
-    }
-    let cap = cap_mb
-        .checked_mul(1024 * 1024)
-        .ok_or(SlotError::InvalidCap(cap_mb))?;
-
-    let mut slots = Vec::with_capacity(bundle_sizes.len());
-    let mut current = start;
-    let mut used: u64 = 0;
-    for &size in bundle_sizes {
-        while used > 0 && used.checked_add(size).is_none_or(|sum| sum > cap) {
-            current += 1;
-            if current > 98 {
-                return Err(SlotError::Overflow);
-            }
-            used = 0;
-        }
-        slots.push(current);
-        used = used.saturating_add(size);
-    }
-    Ok(slots)
-}
-
-/// Like [`allocate`], but `initial_used` carries the bytes already on
+/// Greedy pack with pre-existing bytes: `initial_used` carries the bytes already on
 /// disk per slot (incremental runs, `tja_to_switch.ps1:518-552`).
 /// Duplicate slot entries: last wins (the script's map assignment).
 /// Entries for slots above 98 are ignored, as in the script.

@@ -11,9 +11,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use converter_core::metadata::{genre_no, is_excluded, normalize_title, SongId};
-use converter_core::slots::{allocate, allocate_with_initial_used};
+use converter_core::metadata::{genre_no, is_excluded, normalize_title, song_id};
+use converter_core::slots::{allocate_with_initial_used, SlotError};
 use converter_core::tja::quick_titles;
+
+/// Empty-start-slot pack, via the production entry point.
+fn allocate(sizes: &[u64], cap_mb: u64, start: u32) -> Result<Vec<u32>, SlotError> {
+    allocate_with_initial_used(sizes, cap_mb, start, &[])
+}
 
 #[test]
 fn genre_no_jpop_is_zero_per_csharp() {
@@ -68,9 +73,9 @@ fn normalize_title_removes_whitespace_per_ps1() {
 #[test]
 fn song_id_format_pin() {
     // Bridge README pin: 305441741 (0x1234abcd) -> tja1234abcd.
-    assert_eq!(SongId::from_file_hash(305_441_741).0, "tja1234abcd");
-    assert_eq!(SongId::from_file_hash(0).0, "tja00000000");
-    assert_eq!(SongId::from_file_hash(u32::MAX).0, "tjaffffffff");
+    assert_eq!(song_id(305_441_741), "tja1234abcd");
+    assert_eq!(song_id(0), "tja00000000");
+    assert_eq!(song_id(u32::MAX), "tjaffffffff");
 }
 
 fn temp_dir(tag: &str) -> PathBuf {

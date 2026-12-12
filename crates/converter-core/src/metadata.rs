@@ -22,31 +22,12 @@
 //! apply [`is_excluded_candidate`] per candidate, in order, and stop
 //! on `true`.
 
-use std::fmt;
-
 use unicode_normalization::UnicodeNormalization;
 
 /// Song ID: `tja` + lower-case 8-digit hex of the bridge `file_hash`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SongId(pub String);
-
-impl SongId {
-    pub fn from_file_hash(file_hash: u32) -> Self {
-        // Pinned: 305441741 (0x1234abcd) -> "tja1234abcd".
-        SongId(format!("tja{file_hash:08x}"))
-    }
-}
-
-impl fmt::Display for SongId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for SongId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
+/// Pinned: 305441741 (0x1234abcd) -> "tja1234abcd".
+pub fn song_id(file_hash: u32) -> String {
+    format!("tja{file_hash:08x}")
 }
 
 const TAG_NAMES: [&str; 9] = [

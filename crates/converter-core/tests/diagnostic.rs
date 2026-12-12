@@ -19,7 +19,7 @@
 //! files.
 //!
 //! What is compared: both hashes formatted as `tja{hash:08x}` —
-//! `pre_scan` via `SongId::from_file_hash`, `compute_hash` via the
+//! `pre_scan` via `song_id`, `compute_hash` via the
 //! PowerShell CLI's own formatting expression
 //! (`"tja" + ("{0:x8}" -f [uint32]$hash)`, `tja_to_switch.ps1:608-609`)
 //! replicated in this test. The formatting assertion is unchanged
@@ -30,7 +30,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use converter_core::metadata::SongId;
+use converter_core::metadata::song_id;
 use serde_json::{json, Value};
 
 fn collect_tja(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -74,11 +74,14 @@ fn spawn_bridge(bridge_dll: &str) -> Child {
 fn run_bridge(bridge_dll: &str, req1: Value, req2: Value) -> (Value, Value) {
     let mut child = spawn_bridge(bridge_dll);
     let responses: HashMap<i64, Value> = {
+        // Writer on its own thread: both requests carry every path, so
+        // writing before reading deadlocks once the pipe buffers fill.
         let mut stdin = child.stdin.take().expect("bridge stdin");
-        writeln!(stdin, "{req1}").unwrap();
-        writeln!(stdin, "{req2}").unwrap();
-        writeln!(stdin, "{{\"id\":3,\"op\":\"end\"}}").unwrap();
-        drop(stdin);
+        let writer = std::thread::spawn(move || {
+            writeln!(stdin, "{req1}").unwrap();
+            writeln!(stdin, "{req2}").unwrap();
+            writeln!(stdin, "{{\"id\":3,\"op\":\"end\"}}").unwrap();
+        });
 
         let stdout = child.stdout.take().expect("bridge stdout");
         let mut map = HashMap::new();
@@ -93,6 +96,7 @@ fn run_bridge(bridge_dll: &str, req1: Value, req2: Value) -> (Value, Value) {
                 map.insert(id, v);
             }
         }
+        writer.join().expect("bridge writer thread");
         map
     };
     let status = child.wait().expect("wait bridge");
@@ -172,7 +176,7 @@ fn file_hash_matches_murmur_diagnostic() {
             continue;
         };
         // pre_scan side: SongId formatting of the FileHash.
-        let file_id = SongId::from_file_hash(*hash as u32).0;
+        let file_id = song_id(*hash as u32);
         // MurmurHash2 side: PowerShell CLI formatting expression.
         let murmur_id = format!("tja{mhash:08x}");
         if file_id != murmur_id {

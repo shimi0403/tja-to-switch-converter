@@ -12,11 +12,12 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use converter_core::metadata::{
-    genre_no, is_excluded, is_excluded_candidate, normalize_title, strip_rich_tags, SongId,
+    genre_no, is_excluded, is_excluded_candidate, normalize_title, song_id, strip_rich_tags,
 };
 use converter_core::slots::{allocate_with_initial_used, SlotError};
 use serde_json::{json, Map, Value};
@@ -290,48 +291,327 @@ fn bridge_dll_path() -> Result<PathBuf, PipelineError> {
 // JSON metadata tables
 // ---------------------------------------------------------------------
 
+/// One `key: value` pair of an original JSON object, with the exact
+/// source spans. Unchanged fields are re-emitted verbatim on write,
+/// mirroring the PowerShell tool's `JsonNode` behavior (values parsed
+/// from the base bundle keep their raw text: float digits and string
+/// escapes such as `\u00A0` survive a round trip byte-identically).
+struct RawField {
+    key: String,
+    key_span: String,
+    value_span: String,
+    value: Value,
+}
+
+/// One original `items` element with its source span.
+struct OrigItem {
+    span: String,
+    value: Value,
+    fields: Vec<RawField>,
+}
+
 struct JsonTable {
     root: Value,
     items: Vec<Value>,
+    orig_root: Option<Vec<RawField>>,
+    orig_items: Option<Vec<OrigItem>>,
 }
 
 impl JsonTable {
     fn load(bundle_path: &Path) -> Result<(JsonTable, BundleData), PipelineError> {
         let bundle = read_bundle(bundle_path)?;
         let text = extract_first_text(&bundle, bundle_path)?;
-        let root: Value = serde_json::from_str(&text)
+        let table = JsonTable::from_text(&text)
             .map_err(|e| PipelineError::Metadata(format!("{}: {e}", bundle_path.display())))?;
+        Ok((table, bundle))
+    }
+
+    fn from_text(text: &str) -> Result<JsonTable, String> {
+        let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let (items_value, root) = match root {
             Value::Object(mut map) => {
                 let items = map.remove("items");
                 (items, Value::Object(map))
             }
             other => {
-                return Err(PipelineError::Metadata(format!(
-                    "{}: root is {}, expected JSON object with \"items\"",
-                    bundle_path.display(),
+                return Err(format!(
+                    "root is {}, expected JSON object with \"items\"",
                     value_kind(&other)
-                )))
+                ));
             }
         };
         let items = match items_value {
             Some(Value::Array(arr)) => arr,
             _ => {
-                return Err(PipelineError::Metadata(format!(
-                    "{}: \"items\" is missing or not an array",
-                    bundle_path.display()
-                )))
+                return Err("\"items\" is missing or not an array".to_owned());
             }
         };
-        Ok((JsonTable { root, items }, bundle))
+        // Capture raw spans for byte-preserving output. Any scan
+        // failure (or span/count mismatch) disables preservation and
+        // falls back to plain re-serialization.
+        let orig_root = scan_object_fields(text);
+        let orig_items = match (&orig_root, scan_items_spans(&orig_root)) {
+            (Some(_), Some(spans)) if spans.len() == items.len() => Some(
+                spans
+                    .iter()
+                    .map(|span| OrigItem {
+                        span: span.clone(),
+                        value: serde_json::from_str(span).unwrap_or(Value::Null),
+                        fields: scan_object_fields(span).unwrap_or_default(),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let orig_root = if orig_items.is_some() {
+            orig_root
+        } else {
+            None
+        };
+        Ok(JsonTable {
+            root,
+            items,
+            orig_root,
+            orig_items,
+        })
     }
 
     fn to_bytes(&self) -> Vec<u8> {
+        if let (Some(orig_root), Some(orig_items)) = (&self.orig_root, &self.orig_items) {
+            let text = self.to_text_raw(orig_root, orig_items);
+            return text.into_bytes();
+        }
         let mut root = self.root.clone();
         if let Value::Object(map) = &mut root {
             map.insert("items".to_owned(), Value::Array(self.items.clone()));
         }
         serde_json::to_vec(&root).unwrap_or_default()
+    }
+
+    fn to_text_raw(&self, orig_root: &[RawField], orig_items: &[OrigItem]) -> String {
+        let Value::Object(root_map) = &self.root else {
+            return String::new();
+        };
+        let mut used = vec![false; orig_items.len()];
+        let items_text: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| item_text_raw(item, orig_items, &mut used))
+            .collect();
+        let mut parts: Vec<String> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for f in orig_root {
+            seen.insert(&f.key);
+            if f.key == "items" {
+                parts.push(format!("{}:[{}]", f.key_span, items_text.join(",")));
+            } else if let Some(current) = root_map.get(&f.key) {
+                if *current == f.value {
+                    parts.push(format!("{}:{}", f.key_span, f.value_span));
+                } else {
+                    parts.push(format!(
+                        "{}:{}",
+                        serde_json::to_string(&f.key).unwrap_or_default(),
+                        serde_json::to_string(current).unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        for (key, value) in root_map.iter() {
+            if !seen.contains(key.as_str()) && key != "items" {
+                parts.push(format!(
+                    "{}:{}",
+                    serde_json::to_string(key).unwrap_or_default(),
+                    serde_json::to_string(value).unwrap_or_default()
+                ));
+            }
+        }
+        format!("{{{}}}", parts.join(","))
+    }
+}
+
+/// Text of one current item: verbatim original span when unchanged,
+/// field-merged original when only some fields changed (matched by
+/// `id`/`key` identity), else plain compact serialization (new item).
+fn item_text_raw(item: &Value, orig_items: &[OrigItem], used: &mut [bool]) -> String {
+    if let Some(i) = orig_items
+        .iter()
+        .enumerate()
+        .position(|(i, o)| !used[i] && o.value == *item)
+    {
+        used[i] = true;
+        return orig_items[i].span.clone();
+    }
+    if let Value::Object(map) = item {
+        for key_name in ["id", "key"] {
+            let Some(identity) = map.get(key_name) else {
+                continue;
+            };
+            if let Some(i) = orig_items
+                .iter()
+                .enumerate()
+                .position(|(i, o)| !used[i] && o.value.get(key_name) == Some(identity))
+            {
+                used[i] = true;
+                return merged_object_text(map, &orig_items[i]);
+            }
+        }
+    }
+    serde_json::to_string(item).unwrap_or_default()
+}
+
+fn merged_object_text(map: &Map<String, Value>, orig: &OrigItem) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(map.len());
+    for (key, value) in map.iter() {
+        let unchanged = orig
+            .fields
+            .iter()
+            .find(|f| &f.key == key && f.value == *value);
+        match unchanged {
+            Some(f) => parts.push(format!("{}:{}", f.key_span, f.value_span)),
+            None => parts.push(format!(
+                "{}:{}",
+                serde_json::to_string(key).unwrap_or_default(),
+                serde_json::to_string(value).unwrap_or_default()
+            )),
+        }
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+/// Byte scanner for JSON spans. Input is already validated by
+/// `serde_json` in `JsonTable::from_text`, so failures here only
+/// disable raw preservation; they never affect correctness of the
+/// parsed values.
+fn scan_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+fn scan_string_end(b: &[u8], start: usize) -> Option<usize> {
+    if b.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn scan_value_end(b: &[u8], start: usize) -> Option<usize> {
+    match *b.get(start)? {
+        b'"' => scan_string_end(b, start),
+        b'{' => {
+            let mut i = scan_ws(b, start + 1);
+            if b.get(i) == Some(&b'}') {
+                return Some(i + 1);
+            }
+            loop {
+                i = scan_ws(b, scan_string_end(b, i)?);
+                if b.get(i) != Some(&b':') {
+                    return None;
+                }
+                i = scan_ws(b, scan_value_end(b, scan_ws(b, i + 1))?);
+                match b.get(i) {
+                    Some(b',') => i = scan_ws(b, i + 1),
+                    Some(b'}') => return Some(i + 1),
+                    _ => return None,
+                }
+            }
+        }
+        b'[' => {
+            let mut i = scan_ws(b, start + 1);
+            if b.get(i) == Some(&b']') {
+                return Some(i + 1);
+            }
+            loop {
+                i = scan_ws(b, scan_value_end(b, i)?);
+                match b.get(i) {
+                    Some(b',') => i = scan_ws(b, i + 1),
+                    Some(b']') => return Some(i + 1),
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            let mut i = start;
+            while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                i += 1;
+            }
+            (i > start).then_some(i)
+        }
+    }
+}
+
+/// Top-level fields of a JSON object text, in source order.
+fn scan_object_fields(text: &str) -> Option<Vec<RawField>> {
+    let b = text.as_bytes();
+    let mut i = scan_ws(b, 0);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = scan_ws(b, i + 1);
+    let mut fields = Vec::new();
+    if b.get(i) == Some(&b'}') {
+        return Some(fields);
+    }
+    loop {
+        let key_start = scan_ws(b, i);
+        let key_end = scan_string_end(b, key_start)?;
+        i = scan_ws(b, key_end);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        let value_start = scan_ws(b, i + 1);
+        let value_end = scan_value_end(b, value_start)?;
+        let key_span = &text[key_start..key_end];
+        let value_span = &text[value_start..value_end];
+        fields.push(RawField {
+            key: serde_json::from_str(key_span).ok()?,
+            key_span: key_span.to_owned(),
+            value_span: value_span.to_owned(),
+            value: serde_json::from_str(value_span).ok()?,
+        });
+        i = scan_ws(b, value_end);
+        match b.get(i) {
+            Some(b',') => i += 1,
+            Some(b'}') => return Some(fields),
+            _ => return None,
+        }
+    }
+}
+
+/// Element spans of the root `items` array, if present.
+fn scan_items_spans(root_fields: &Option<Vec<RawField>>) -> Option<Vec<String>> {
+    let items = root_fields.as_ref()?.iter().find(|f| f.key == "items")?;
+    let text = &items.value_span;
+    let b = text.as_bytes();
+    let mut i = scan_ws(b, 0);
+    if b.get(i) != Some(&b'[') {
+        return None;
+    }
+    i = scan_ws(b, i + 1);
+    let mut spans = Vec::new();
+    if b.get(i) == Some(&b']') {
+        return Some(spans);
+    }
+    loop {
+        let start = scan_ws(b, i);
+        let end = scan_value_end(b, start)?;
+        spans.push(text[start..end].to_owned());
+        i = scan_ws(b, end);
+        match b.get(i) {
+            Some(b',') => i += 1,
+            Some(b']') => return Some(spans),
+            _ => return None,
+        }
     }
 }
 
@@ -878,10 +1158,16 @@ fn starts_ci(s: &str, prefix: &str) -> bool {
 // Bridge client
 // ---------------------------------------------------------------------
 
+/// Max wait for one bridge response. Generous: one request converts at
+/// most a batch of songs, which takes seconds, not minutes.
+const BRIDGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+
 struct BridgeClient {
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
+    /// Response lines from the reader thread (blocks in `read_line`
+    /// there, so `request` can enforce `BRIDGE_RESPONSE_TIMEOUT`).
+    lines: mpsc::Receiver<String>,
     next_id: u64,
 }
 
@@ -900,17 +1186,33 @@ impl BridgeClient {
             ))
         })?;
         let stdin = child.stdin.take().map(BufWriter::new);
-        let stdout = child.stdout.take().map(BufReader::new);
+        let stdout = child.stdout.take();
         let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
             return Err(PipelineError::MissingBridge(format!(
                 "failed to capture bridge stdio (BRIDGE_DLL={})",
                 dll.display()
             )));
         };
+        let (tx, lines) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line.clone()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         Ok(BridgeClient {
             child,
             stdin: Some(stdin),
-            stdout,
+            lines,
             next_id: 1,
         })
     }
@@ -934,18 +1236,33 @@ impl BridgeClient {
                 .and_then(|_| stdin.flush())
                 .map_err(|e| PipelineError::Bridge(format!("write to bridge: {e}")))?;
         }
-        let mut resp_line = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut resp_line)
-            .map_err(|e| PipelineError::Bridge(format!("read from bridge: {e}")))?;
-        if n == 0 {
-            return Err(PipelineError::Bridge(
-                "bridge closed the connection unexpectedly".to_owned(),
-            ));
-        }
+        let resp_line = match self.lines.recv_timeout(BRIDGE_RESPONSE_TIMEOUT) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(PipelineError::Bridge(format!(
+                    "bridge did not answer request {id} within {}s",
+                    BRIDGE_RESPONSE_TIMEOUT.as_secs()
+                )));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(PipelineError::Bridge(
+                    "bridge closed the connection unexpectedly".to_owned(),
+                ));
+            }
+        };
         let resp: Value = serde_json::from_str(&resp_line)
             .map_err(|e| PipelineError::Bridge(format!("invalid bridge response: {e}")))?;
+        // A stray line on the bridge's stdout (game DLL noise that its
+        // managed-console redirect cannot catch) must not be consumed
+        // as this request's reply.
+        let resp_id = resp.get("id").and_then(Value::as_u64);
+        if resp_id != Some(id) {
+            let text = resp.to_string();
+            let preview: String = text.chars().take(200).collect();
+            return Err(PipelineError::Bridge(format!(
+                "bridge response id mismatch: expected {id}, got {preview}"
+            )));
+        }
         if resp.get("ok") != Some(&Value::Bool(true)) {
             let msg = resp
                 .get("error")
@@ -962,8 +1279,23 @@ impl BridgeClient {
             let id = self.next_id;
             let _ = writeln!(stdin, "{{\"id\":{id},\"op\":\"end\"}}");
             let _ = stdin.flush();
+            drop(stdin);
         }
-        let _ = self.child.wait();
+        // Bounded wait: a bridge that ignores `end` must not hang exit.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -1780,7 +2112,7 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
                         continue;
                     }
 
-                    let song_id = SongId::from_file_hash(pre.file_hash).0;
+                    let song_id = song_id(pre.file_hash);
                     let song_upper = song_id.to_uppercase();
                     let song_file_name = format!("SONG_{song_upper}");
                     let preview_file_name = format!("PSONG_{song_upper}");
@@ -2426,6 +2758,47 @@ pub fn run(args: &Args) -> Result<Summary, PipelineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_table_roundtrip_preserves_raw_tokens() {
+        // Float token + \u00A0 escape must survive untouched, in both
+        // an unchanged item and a field-merged (mutated) item; this
+        // is the byte-parity behavior the PowerShell JsonNode has.
+        let text = concat!(
+            r#"{"items":[{"id":"tja1","score":0.027708333333333329,"note":"x"},{"id":"tja2","note":"a"#,
+            "\\u00A0",
+            r#"b"}],"version":1}"#
+        );
+        let mut table = JsonTable::from_text(text).unwrap();
+        table.items[0]["note"] = json!("changed");
+        let out = String::from_utf8(table.to_bytes()).unwrap();
+        assert!(
+            out.contains("0.027708333333333329"),
+            "float token rewritten: {out}"
+        );
+        assert!(
+            out.contains(&format!("\"a{}b\"", "\\u00A0")),
+            "escape rewritten: {out}"
+        );
+        assert!(out.contains(r#""changed""#), "mutation lost: {out}");
+        assert!(out.contains(r#""version":1"#), "root field lost: {out}");
+        // Untouched table is byte-identical to the input.
+        let fresh = JsonTable::from_text(text).unwrap();
+        assert_eq!(String::from_utf8(fresh.to_bytes()).unwrap(), text);
+    }
+
+    #[test]
+    fn json_table_removed_and_added_items() {
+        let text = r#"{"items":[{"id":"tja1","v":1},{"id":"tja2","v":2}]}"#;
+        let mut table = JsonTable::from_text(text).unwrap();
+        table.items.retain(|it| it["id"] != "tja1");
+        table.items.push(json!({"id": "tja3", "v": 3}));
+        let out = String::from_utf8(table.to_bytes()).unwrap();
+        assert_eq!(
+            out,
+            r#"{"items":[{"id":"tja2","v":2},{"id":"tja3","v":3}]}"#
+        );
+    }
 
     #[test]
     fn base64_roundtrip_cases() {
