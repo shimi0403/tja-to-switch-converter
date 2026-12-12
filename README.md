@@ -20,8 +20,8 @@ PC（Steam 版『太鼓の達人 ドンダフルフェスティバル』＋ RF.T
 
 ## 対応バージョン
 
-- `-GameVersion JP62`（既定）/ `JP7` で対象バージョンを切り替えます（GUIでは「バージョン」コンボ）。
-- JP62用ベースは `switch_base_readassets`、JP7用は `switch_base_readassets_jp7` フォルダから読み込みます。JP7用ベースには JP v7.0.0 のRomFSから取得したreadassets一式を配置してください。
+- `-GameVersion JP62`（既定）/ `JP7` / `US7` / `ASIA62` で対象バージョンを切り替えます（GUIでは「バージョン」コンボ）。
+- ベースは `switch_base_readassets`（JP62）/ `switch_base_readassets_jp7` / `switch_base_readassets_us7` / `switch_base_readassets_asia62` から読み込みます。各バージョンのRomFSから取得したreadassets一式を配置してください（JP7/US7の `worddata` はJP62版ベースからの代用を含むため、完全版が必要な場合はRomFSダンプで補完してください）。
 
 ## 使い方
 

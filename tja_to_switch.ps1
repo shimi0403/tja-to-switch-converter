@@ -3,7 +3,7 @@
     [string]$BaseReadAssetsDir = "",
     [string]$OutputDir = "",
     [string]$TitleId = "0100BCA0135A0000",
-    [ValidateSet('JP62', 'JP7')]
+    [ValidateSet('JP62', 'JP7', 'US7', 'ASIA62')]
     [string]$GameVersion = 'JP62',
     [int]$StartUniqueId = 0,
     [int]$MaxUniqueId = 9999,
@@ -37,7 +37,12 @@ if ($FastMode) {
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$customBaseDirName = if ($GameVersion -eq 'JP7') { "switch_base_readassets_jp7" } else { "switch_base_readassets" }
+$customBaseDirName = switch ($GameVersion) {
+    'JP7'    { "switch_base_readassets_jp7" }
+    'US7'    { "switch_base_readassets_us7" }
+    'ASIA62' { "switch_base_readassets_asia62" }
+    default  { "switch_base_readassets" }
+}
 $gameRoot = Split-Path -Parent $scriptDir
 for ($up = 0; $up -lt 4; $up++) {
     if ((Test-Path (Join-Path $gameRoot "TekaSongs")) -and (Test-Path (Join-Path $gameRoot "BepInEx"))) { break }
@@ -60,7 +65,7 @@ function Resolve-BaseReadAssetsDir([string]$candidate) {
     }
     $customBase = Join-Path $scriptDir $customBaseDirName
     if (Test-Path $customBase) { $searchList.Add($customBase) }
-    if ($GameVersion -ne 'JP7') {
+    if ($GameVersion -eq 'JP62') {
         $legacyBase = Join-Path $scriptDir "switch_base_readassets"
         if ($legacyBase -ne $customBase -and (Test-Path $legacyBase)) { $searchList.Add($legacyBase) }
         $desktopShin = Join-Path ([Environment]::GetFolderPath("Desktop")) "ShinUltramix-v8"
@@ -83,8 +88,8 @@ function Resolve-BaseReadAssetsDir([string]$candidate) {
             return $found.DirectoryName
         }
     }
-    if ($GameVersion -eq 'JP7') {
-        throw "JP7 base ReadAssets not found. Place JP v7.0.0 readassets in '$customBaseDirName' folder next to this script, or specify -BaseReadAssetsDir."
+    if ($GameVersion -ne 'JP62') {
+        throw "$GameVersion base ReadAssets not found. Place $GameVersion readassets in '$customBaseDirName' folder next to this script, or specify -BaseReadAssetsDir."
     }
     throw "Base ReadAssets directory containing musicdata.unity3d was not found. Specify -BaseReadAssetsDir pointing to a readassets folder."
 }

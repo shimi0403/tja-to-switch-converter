@@ -413,8 +413,10 @@ $grpOpts.Controls.Add($lblVer)
 
 $cmbVer = New-Object System.Windows.Forms.ComboBox
 $cmbVer.DropDownStyle = "DropDownList"
-[void]$cmbVer.Items.Add("JP62 (v6.2.0)")
-[void]$cmbVer.Items.Add("JP7 (v7.0.0)")
+[void]$cmbVer.Items.Add("JP62")
+[void]$cmbVer.Items.Add("JP7")
+[void]$cmbVer.Items.Add("US7")
+[void]$cmbVer.Items.Add("ASIA62")
 $cmbVer.SelectedIndex = 0
 $cmbVer.Location = New-Object System.Drawing.Point(790, 77)
 $cmbVer.Size = New-Object System.Drawing.Size(96, 23)
@@ -1099,8 +1101,8 @@ $btnRun.Add_Click({
         "-TjaListFile", (Quote-WinArg $script:selectedTmpFile)
     )
     $baseTxt = $rowBase.Input.Text.Trim()
-    if ($ver -eq 'JP7' -and ($baseTxt -eq $customBase -or [string]::IsNullOrWhiteSpace($baseTxt))) {
-        # JP7: let converter resolve switch_base_readassets_jp7
+    if ($ver -ne 'JP62' -and ($baseTxt -eq $customBase -or [string]::IsNullOrWhiteSpace($baseTxt))) {
+        # JP7/US7/ASIA62: let converter resolve its version-specific base folder
     } elseif (-not [string]::IsNullOrWhiteSpace($baseTxt)) {
         $argsList += @("-BaseReadAssetsDir", (Quote-WinArg $baseTxt))
     }
