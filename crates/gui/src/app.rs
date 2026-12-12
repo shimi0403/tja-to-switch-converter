@@ -81,6 +81,32 @@ struct ChildHandle {
     exit_code: Option<i32>,
 }
 
+/// Theme preference chosen in the UI; `System` follows the OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePref {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    fn effective_dark(self, system_dark: bool) -> bool {
+        match self {
+            ThemePref::System => system_dark,
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ThemePref::System => "ThemeSystem",
+            ThemePref::Light => "ThemeLight",
+            ThemePref::Dark => "ThemeDark",
+        }
+    }
+}
+
 pub struct UIState {
     pub source: String,
     pub base: String,
@@ -90,6 +116,9 @@ pub struct UIState {
     pub songs: Vec<SongEntry>,
     pub checked: HashSet<PathBuf>,
     pub lang: Lang,
+    pub theme_pref: ThemePref,
+    /// Effective dark mode currently applied (for themed widget colors).
+    dark_effective: bool,
     pub skip_preview: bool,
     pub force: bool,
     pub reset: bool,
@@ -158,6 +187,8 @@ impl UIState {
             songs: Vec::new(),
             checked: HashSet::new(),
             lang,
+            theme_pref: ThemePref::System,
+            dark_effective: false,
             skip_preview: false,
             force: false,
             reset: false,
@@ -944,8 +975,15 @@ impl TjaApp {
 
 impl eframe::App for TjaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Visuals/style are set once at startup (main.rs). Setting
+        // Visuals/style are set at startup (main.rs) and re-applied
+        // only when the effective theme actually changes. Setting
         // them every frame forced constant invalidation = flicker.
+        let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
+        let effective_dark = self.state.theme_pref.effective_dark(system_dark);
+        if effective_dark != self.state.dark_effective {
+            self.state.dark_effective = effective_dark;
+            crate::apply_digital_agency_style(ctx, effective_dark);
+        }
         self.state.poll_child();
         if self.state.child.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1225,6 +1263,7 @@ impl TjaApp {
 
     fn options_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut lang_changed: Option<Lang> = None;
+        let mut theme_changed: Option<ThemePref> = None;
         ui.group(|ui| {
             ui.label(RichText::new(self.state.tr("GrpOpts")).strong());
             ui.horizontal(|ui| {
@@ -1318,17 +1357,48 @@ impl TjaApp {
                             }
                         });
                     ui.label(st.tr("LblLang").to_owned());
+                    let cur_theme = st.theme_pref;
+                    let theme_selected = i18n::tr(cur, cur_theme.key());
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(theme_selected)
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for cand in [ThemePref::System, ThemePref::Light, ThemePref::Dark] {
+                                let label = i18n::tr(cur, cand.key());
+                                if ui.selectable_label(cur_theme == cand, label).clicked()
+                                    && cur_theme != cand
+                                {
+                                    theme_changed = Some(cand);
+                                }
+                            }
+                        });
+                    ui.label(st.tr("LblTheme").to_owned());
                 });
             });
-            ui.label(
-                RichText::new(self.state.tr("Note").to_owned()).color(Color32::from_gray(110)),
-            );
+            ui.label(RichText::new(self.state.tr("Note").to_owned()).color(
+                if self.state.dark_effective {
+                    Color32::from_gray(178)
+                } else {
+                    Color32::from_gray(110)
+                },
+            ));
         });
         if let Some(lang) = lang_changed {
             self.state.apply_language(lang);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(
                 self.state.tr("FormTitle").to_owned(),
             ));
+        }
+        if let Some(pref) = theme_changed {
+            self.state.theme_pref = pref;
+            ctx.set_theme(match pref {
+                ThemePref::System => egui::ThemePreference::System,
+                ThemePref::Light => egui::ThemePreference::Light,
+                ThemePref::Dark => egui::ThemePreference::Dark,
+            });
+            // update() re-applies the style when the effective
+            // theme flips; force the repaint check next frame.
+            ctx.request_repaint();
         }
     }
 
@@ -1342,7 +1412,11 @@ impl TjaApp {
             let run_btn = egui::Button::new(
                 RichText::new(self.state.tr("BtnRun").to_owned()).color(Color32::WHITE),
             )
-            .fill(Color32::from_rgb(0x00, 0x18, 0xA8));
+            .fill(if self.state.dark_effective {
+                Color32::from_rgb(0x2B, 0x5C, 0xE6)
+            } else {
+                Color32::from_rgb(0x00, 0x18, 0xA8)
+            });
             if ui.add_enabled(!running, run_btn).clicked() {
                 run = true;
             }
@@ -1375,7 +1449,15 @@ impl TjaApp {
                     rect.min,
                     egui::vec2(rect.width() * frac, rect.height()),
                 );
-                painter.rect_filled(fill_rect, 3.0, Color32::from_rgb(0x00, 0x18, 0xA8));
+                painter.rect_filled(
+                    fill_rect,
+                    3.0,
+                    if self.state.dark_effective {
+                        Color32::from_rgb(0x2B, 0x5C, 0xE6)
+                    } else {
+                        Color32::from_rgb(0x00, 0x18, 0xA8)
+                    },
+                );
             }
             painter.rect_stroke(
                 rect,
@@ -1391,8 +1473,19 @@ impl TjaApp {
         // widget per line — rebuilding up to 10k labels + string
         // clones at 10fps while converting caused flicker.
         let log_text = self.state.log_text().to_owned();
+        let (log_fill, log_text_color) = if self.state.dark_effective {
+            (
+                Color32::from_rgb(0x26, 0x26, 0x26),
+                Color32::from_rgb(0xE8, 0xE8, 0xE8),
+            )
+        } else {
+            (
+                Color32::from_rgb(0xF2, 0xF2, 0xF2),
+                Color32::from_rgb(0x1A, 0x1A, 0x1A),
+            )
+        };
         egui::Frame::new()
-            .fill(Color32::from_rgb(0xF2, 0xF2, 0xF2))
+            .fill(log_fill)
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 Color32::from_rgb(0x8A, 0x8A, 0x8A),
@@ -1406,11 +1499,7 @@ impl TjaApp {
                     .auto_shrink([false, true])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(log_text)
-                                .color(Color32::from_rgb(0x1A, 0x1A, 0x1A))
-                                .monospace(),
-                        );
+                        ui.label(RichText::new(log_text).color(log_text_color).monospace());
                     });
             });
 
@@ -1559,6 +1648,14 @@ mod tests {
             .expect("spawn cmd");
         child.wait().expect("wait cmd");
         kill_tree(&mut child);
+    }
+
+    #[test]
+    fn theme_pref_effective_mapping() {
+        assert!(ThemePref::System.effective_dark(true));
+        assert!(!ThemePref::System.effective_dark(false));
+        assert!(!ThemePref::Light.effective_dark(true));
+        assert!(ThemePref::Dark.effective_dark(false));
     }
 
     #[test]

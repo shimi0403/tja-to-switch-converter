@@ -94,21 +94,41 @@ fn parse_args() -> (Lang, bool) {
 }
 
 /// Digital Agency design-system tokens (design.digital.go.jp):
-/// primary blue, near-black text on white, neutral grays with 3:1+
-/// non-text contrast, yellow/black focus indicator, 4px corners,
-/// generous spacing. Applied once at startup — setting visuals
-/// every frame (as the old `update` did) forces constant style
-/// invalidation and visible flicker.
+/// primary blue, near-black text on white (light) / near-white text
+/// on neutral dark (dark), neutral grays with 3:1+ non-text
+/// contrast, yellow focus indicator, 4px corners, generous
+/// spacing. Applied at startup and only again when the effective
+/// theme changes — setting visuals every frame (as the old
+/// `update` did) forces constant style invalidation and flicker.
 #[allow(clippy::field_reassign_with_default)]
-fn apply_digital_agency_style(ctx: &egui::Context) {
+pub(crate) fn apply_digital_agency_style(ctx: &egui::Context, dark: bool) {
     use egui::{Color32, CornerRadius, Stroke};
 
-    const PRIMARY: Color32 = Color32::from_rgb(0x00, 0x18, 0xA8);
-    const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x1F, 0x3C, 0xAA);
-    const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
-    const BORDER: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
-    const FAINT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
-    const FOCUS: Color32 = Color32::from_rgb(0xFF, 0xD9, 0x00);
+    // (primary, primary_hover, text, border, faint, hover_bg, warn, error)
+    let (primary, primary_hover, text, border, faint, hover_bg, warn, error) = if dark {
+        (
+            Color32::from_rgb(0x2B, 0x5C, 0xE6),
+            Color32::from_rgb(0x4A, 0x76, 0xE8),
+            Color32::from_rgb(0xF2, 0xF2, 0xF2),
+            Color32::from_rgb(0x8A, 0x8A, 0x8A),
+            Color32::from_rgb(0x33, 0x33, 0x33),
+            Color32::from_rgb(0x2E, 0x3A, 0x5C),
+            Color32::from_rgb(0xFF, 0xB2, 0x24),
+            Color32::from_rgb(0xFF, 0x7A, 0x6B),
+        )
+    } else {
+        (
+            Color32::from_rgb(0x00, 0x18, 0xA8),
+            Color32::from_rgb(0x1F, 0x3C, 0xAA),
+            Color32::from_rgb(0x1A, 0x1A, 0x1A),
+            Color32::from_rgb(0x8A, 0x8A, 0x8A),
+            Color32::from_rgb(0xF2, 0xF2, 0xF2),
+            Color32::from_rgb(0xE6, 0xEB, 0xFF),
+            Color32::from_rgb(0xB5, 0x47, 0x08),
+            Color32::from_rgb(0xB4, 0x23, 0x18),
+        )
+    };
+    let focus = Color32::from_rgb(0xFF, 0xD9, 0x00);
 
     fn widget(
         bg_fill: Color32,
@@ -127,43 +147,65 @@ fn apply_digital_agency_style(ctx: &egui::Context) {
     }
 
     let r = CornerRadius::same(4);
-    let mut visuals = egui::Visuals::light();
-    visuals.override_text_color = Some(TEXT);
-    visuals.panel_fill = Color32::WHITE;
-    visuals.window_fill = Color32::WHITE;
-    visuals.extreme_bg_color = FAINT;
-    visuals.faint_bg_color = Color32::from_rgb(0xF7, 0xF7, 0xF7);
-    visuals.code_bg_color = FAINT;
-    visuals.hyperlink_color = PRIMARY;
-    visuals.warn_fg_color = Color32::from_rgb(0xB5, 0x47, 0x08);
-    visuals.error_fg_color = Color32::from_rgb(0xB4, 0x23, 0x18);
-    visuals.selection.bg_fill = PRIMARY;
-    visuals.selection.stroke = Stroke::new(2.0_f32, FOCUS);
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.override_text_color = Some(text);
+    visuals.panel_fill = if dark {
+        Color32::from_rgb(0x1A, 0x1A, 0x1A)
+    } else {
+        Color32::WHITE
+    };
+    visuals.window_fill = if dark {
+        Color32::from_rgb(0x26, 0x26, 0x26)
+    } else {
+        Color32::WHITE
+    };
+    visuals.extreme_bg_color = faint;
+    visuals.faint_bg_color = if dark {
+        Color32::from_rgb(0x26, 0x26, 0x26)
+    } else {
+        Color32::from_rgb(0xF7, 0xF7, 0xF7)
+    };
+    visuals.code_bg_color = faint;
+    visuals.hyperlink_color = primary;
+    visuals.warn_fg_color = warn;
+    visuals.error_fg_color = error;
+    visuals.selection.bg_fill = primary;
+    visuals.selection.stroke = Stroke::new(2.0_f32, focus);
     visuals.widgets.noninteractive = widget(
         Color32::TRANSPARENT,
-        Stroke::new(1.0_f32, Color32::from_rgb(0xBF, 0xBF, 0xBF)),
-        TEXT,
+        Stroke::new(
+            1.0_f32,
+            if dark {
+                Color32::from_rgb(0x59, 0x59, 0x59)
+            } else {
+                Color32::from_rgb(0xBF, 0xBF, 0xBF)
+            },
+        ),
+        text,
         r,
     );
-    visuals.widgets.inactive = widget(Color32::WHITE, Stroke::new(1.0_f32, BORDER), TEXT, r);
-    visuals.widgets.hovered = widget(
-        Color32::from_rgb(0xE6, 0xEB, 0xFF),
-        Stroke::new(1.0_f32, PRIMARY),
-        TEXT,
+    visuals.widgets.inactive = widget(
+        if dark {
+            Color32::from_rgb(0x26, 0x26, 0x26)
+        } else {
+            Color32::WHITE
+        },
+        Stroke::new(1.0_f32, border),
+        text,
         r,
     );
+    visuals.widgets.hovered = widget(hover_bg, Stroke::new(1.0_f32, primary), text, r);
     visuals.widgets.active = widget(
-        PRIMARY_HOVER,
-        Stroke::new(1.0_f32, PRIMARY_HOVER),
+        primary_hover,
+        Stroke::new(1.0_f32, primary_hover),
         Color32::WHITE,
         r,
     );
-    visuals.widgets.open = widget(
-        Color32::from_rgb(0xE6, 0xEB, 0xFF),
-        Stroke::new(1.0_f32, PRIMARY),
-        TEXT,
-        r,
-    );
+    visuals.widgets.open = widget(hover_bg, Stroke::new(1.0_f32, primary), text, r);
 
     let mut style = egui::Style::default();
     style.visuals = visuals;
@@ -189,7 +231,8 @@ fn main() {
         "tja-to-switch-gui",
         options,
         Box::new(move |cc| {
-            apply_digital_agency_style(&cc.egui_ctx);
+            let dark = cc.egui_ctx.system_theme() == Some(egui::Theme::Dark);
+            apply_digital_agency_style(&cc.egui_ctx, dark);
             let font_path = setup_japanese_font(&cc.egui_ctx);
             match &font_path {
                 Some(p) => println!("GUI Japanese font: {}", p.display()),
