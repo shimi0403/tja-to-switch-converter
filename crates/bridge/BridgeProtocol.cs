@@ -440,10 +440,13 @@ public static class BridgeProtocol
         });
     }
 
-    private static string Ok(long id, JsonObject payload)
+    internal static string Ok(long id, JsonObject payload)
     {
         var o = new JsonObject { ["id"] = id, ["ok"] = true };
-        foreach (var kv in payload) o[kv.Key] = kv.Value;
+        // DeepClone: payload child nodes already have a parent (the
+        // payload); assigning them directly throws "The node already
+        // has a parent" and would fail every success response.
+        foreach (var kv in payload) o[kv.Key] = kv.Value?.DeepClone();
         return o.ToJsonString(JsonOpts);
     }
 

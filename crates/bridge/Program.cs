@@ -17,6 +17,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Bridge;
 
@@ -571,14 +572,38 @@ public static class SelfTest
                 }
             }
 
-            // Step 5 pin: the value that formats to exactly tja1234abcd.
-            // (The brief's interface example shows 305419896, which is
-            // 0x12345678; 0x1234abcd == 305441741. We pin the string the
-            // brief names, with the arithmetically matching number.)
+            // Regression (fix round 1): Ok() must serialize a payload whose
+            // child nodes already have a parent (JsonValue/JsonArray inside
+            // the payload JsonObject). Reparenting them into a new object
+            // throws "The node already has a parent", which silently turned
+            // every success response into ok:false. Exercised in-process so
+            // it runs with no game DLLs. (The Step 5 hash pin — 305441741
+            // formats to tja1234abcd — stays documented in README/contract
+            // for Task 3; this payload reuses that value as a field.)
+            try
             {
-                string formatted = "tja" + 305441741u.ToString("x8");
-                Check("hash format pin (305441741 -> tja1234abcd)",
-                    formatted == "tja1234abcd", "formatted=" + formatted);
+                var payload = new JsonObject
+                {
+                    ["items"] = new JsonArray(new JsonObject
+                    {
+                        ["path"] = "synthetic.tja",
+                        ["file_hash"] = JsonValue.Create(305441741u),
+                    }),
+                    ["size"] = JsonValue.Create(3L),
+                };
+                string line = BridgeProtocol.Ok(42, payload);
+                var r = JsonDocument.Parse(line).RootElement.Clone();
+                bool ok = r.TryGetProperty("id", out var idEl) && idEl.GetInt64() == 42
+                    && r.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()
+                    && r.TryGetProperty("items", out var items) && items.GetArrayLength() == 1
+                    && items[0].TryGetProperty("file_hash", out var hashEl) && hashEl.GetUInt32() == 305441741u
+                    && r.TryGetProperty("size", out var sizeEl) && sizeEl.GetInt64() == 3L;
+                Check("Ok() success response without DLLs (reparenting regression)", ok,
+                    "response: " + line);
+            }
+            catch (Exception ex)
+            {
+                Check("Ok() success response without DLLs (reparenting regression)", false, ex.Message);
             }
 
             // Assertion 4: end exits 0.

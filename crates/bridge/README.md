@@ -47,7 +47,7 @@ bridge never crashes.
 ### Ops
 
 **pre_scan** — `{"id":1,"op":"pre_scan","paths":["..."]}` →
-`{"id":1,"ok":true,"items":[{"path":"...","file_hash":305419896,"title_ja":"...","title_en":"...", ...}]}`.
+`{"id":1,"ok":true,"items":[{"path":"...","file_hash":305441741,"title_ja":"...","title_en":"...", ...}]}`.
 `file_hash` is the raw `uint32` number from `TjaSongInfo.FileHash`
 (Rust formats song IDs as `tja{file_hash:x8}`; see the pinned format
 below). Each item also carries `title_tw/cn/ko`, `subtitle_ja/en/tw/cn/ko`,
