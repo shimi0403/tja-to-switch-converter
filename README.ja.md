@@ -17,7 +17,6 @@ JP v6.2.0 / JP v7.0.0 / US v7.0.0 / ASIA v6.2.0。GUIの「バージョン」で
 ## 必要なもの
 
 - Windows 10 / 11
-- .NET 8 ランタイム
 - Steam版ゲーム + RF.TekaTeka
 
 ## 免責事項

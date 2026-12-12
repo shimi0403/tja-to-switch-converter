@@ -7,7 +7,9 @@ PowerShell. Rust launches it once per conversion run:
 dotnet <path>/Bridge.dll [--game-root <GAME_ROOT>]
 ```
 
-Requires the .NET 8 runtime (developed with SDK 8.0.428). Windows only.
+Published self-contained (single-file) for shipping, so no .NET
+runtime installation is required at run time. Windows only (the
+game plugins it wraps are Windows BepInEx assemblies).
 No game data, charts, audio, or DLLs live in this repo; the bridge
 loads them from the user's game install at run time.
 

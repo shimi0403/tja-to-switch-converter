@@ -17,7 +17,6 @@ JP v6.2.0 / JP v7.0.0 / US v7.0.0 / ASIA v6.2.0 — select the version in the GU
 ## Requirements
 
 - Windows 10/11
-- .NET 8 runtime
 - Steam game + RF.TekaTeka
 
 ## Disclaimer

@@ -3,12 +3,11 @@
   Build the double-clickable release layout:
     dist\tja-to-switch-win-x64\
       tja-to-switch-gui.exe   (double-click this one)
-      Bridge.exe              (.NET apphost, launched directly)
-      Bridge.dll + Bridge.runtimeconfig.json
+      Bridge.exe              (self-contained single-file, launched directly)
 
-  The GUI finds Bridge.exe/Bridge.dll next to itself and passes it
-  to the CLI child automatically. A .NET 8 runtime must be installed
-  for the bridge (framework-dependent publish).
+  The GUI finds Bridge.exe next to itself and passes it to the
+  pipeline automatically. No .NET runtime installation is required
+  (self-contained single-file publish).
 #>
 param(
     [string]$OutDir = ""
@@ -26,9 +25,13 @@ try {
     cargo build --release --workspace
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
-    Write-Host "== dotnet publish bridge (win-x64 apphost) =="
+    Write-Host "== dotnet publish bridge (win-x64 self-contained single-file) =="
+    foreach ($stale in @("Bridge.dll", "Bridge.deps.json", "Bridge.runtimeconfig.json", "Bridge.pdb")) {
+        $stalePath = Join-Path $OutDir $stale
+        if (Test-Path $stalePath) { Remove-Item $stalePath -Force }
+    }
     dotnet publish "crates\bridge\Bridge.csproj" -c Release -r win-x64 `
-        --self-contained false -o $OutDir
+        --self-contained true -p:PublishSingleFile=true -o $OutDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 } finally {
     Pop-Location
