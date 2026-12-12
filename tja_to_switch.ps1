@@ -3,6 +3,8 @@
     [string]$BaseReadAssetsDir = "",
     [string]$OutputDir = "",
     [string]$TitleId = "0100BCA0135A0000",
+    [ValidateSet('JP62', 'JP7')]
+    [string]$GameVersion = 'JP62',
     [int]$StartUniqueId = 0,
     [int]$MaxUniqueId = 9999,
     [int]$StartCacheSlot = 1,
@@ -35,6 +37,7 @@ if ($FastMode) {
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$customBaseDirName = if ($GameVersion -eq 'JP7') { "switch_base_readassets_jp7" } else { "switch_base_readassets" }
 $gameRoot = Split-Path -Parent $scriptDir
 for ($up = 0; $up -lt 4; $up++) {
     if ((Test-Path (Join-Path $gameRoot "TekaSongs")) -and (Test-Path (Join-Path $gameRoot "BepInEx"))) { break }
@@ -55,10 +58,14 @@ function Resolve-BaseReadAssetsDir([string]$candidate) {
     if (-not [string]::IsNullOrWhiteSpace($candidate)) {
         $searchList.Add($candidate.Trim())
     }
-    $customBase = Join-Path $scriptDir "switch_base_readassets"
+    $customBase = Join-Path $scriptDir $customBaseDirName
     if (Test-Path $customBase) { $searchList.Add($customBase) }
-    $desktopShin = Join-Path ([Environment]::GetFolderPath("Desktop")) "ShinUltramix-v8"
-    if (Test-Path $desktopShin) { $searchList.Add($desktopShin) }
+    if ($GameVersion -ne 'JP7') {
+        $legacyBase = Join-Path $scriptDir "switch_base_readassets"
+        if ($legacyBase -ne $customBase -and (Test-Path $legacyBase)) { $searchList.Add($legacyBase) }
+        $desktopShin = Join-Path ([Environment]::GetFolderPath("Desktop")) "ShinUltramix-v8"
+        if (Test-Path $desktopShin) { $searchList.Add($desktopShin) }
+    }
 
     foreach ($p in $searchList) {
         if (-not (Test-Path $p)) { continue }
@@ -75,6 +82,9 @@ function Resolve-BaseReadAssetsDir([string]$candidate) {
             }
             return $found.DirectoryName
         }
+    }
+    if ($GameVersion -eq 'JP7') {
+        throw "JP7 base ReadAssets not found. Place JP v7.0.0 readassets in '$customBaseDirName' folder next to this script, or specify -BaseReadAssetsDir."
     }
     throw "Base ReadAssets directory containing musicdata.unity3d was not found. Specify -BaseReadAssetsDir pointing to a readassets folder."
 }
@@ -457,8 +467,8 @@ function Write-MetadataBundles([string]$targetDir) {
     [TaikoSwitch.ParallelSongConverter]::WriteBundlesParallel($jobs, $script:typeBlob49, $script:typeBlob142)
 }
 
-# Cache standalone base readassets into switch_base_readassets\ so future runs need zero external folders
-$customBaseDir = Join-Path $scriptDir "switch_base_readassets"
+# Cache standalone base readassets into switch_base_readassets[_jp7]\ so future runs need zero external folders
+$customBaseDir = Join-Path $scriptDir $customBaseDirName
 if ((-not $useExistingOut) -and (-not $KeepExternalSongs) -and ($needBaseRefresh -or (-not (Test-Path (Join-Path $customBaseDir "musicdata.unity3d"))))) {
     try {
         New-Item -ItemType Directory -Force -Path $customBaseDir | Out-Null

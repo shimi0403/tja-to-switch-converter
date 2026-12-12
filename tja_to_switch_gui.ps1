@@ -405,6 +405,21 @@ $cmbLang.Location = New-Object System.Drawing.Point(610, 77)
 $cmbLang.Size = New-Object System.Drawing.Size(110, 23)
 $grpOpts.Controls.Add($cmbLang)
 
+$lblVer = New-Object System.Windows.Forms.Label
+$lblVer.Text = "バージョン:"
+$lblVer.Location = New-Object System.Drawing.Point(728, 80)
+$lblVer.Size = New-Object System.Drawing.Size(60, 20)
+$grpOpts.Controls.Add($lblVer)
+
+$cmbVer = New-Object System.Windows.Forms.ComboBox
+$cmbVer.DropDownStyle = "DropDownList"
+[void]$cmbVer.Items.Add("JP62 (v6.2.0)")
+[void]$cmbVer.Items.Add("JP7 (v7.0.0)")
+$cmbVer.SelectedIndex = 0
+$cmbVer.Location = New-Object System.Drawing.Point(790, 77)
+$cmbVer.Size = New-Object System.Drawing.Size(96, 23)
+$grpOpts.Controls.Add($cmbVer)
+
 $lblNote = New-Object System.Windows.Forms.Label
 $lblNote.Text = "※ shimix 完全独立モード (By shimi): 本編曲＋選択TJAのみ出力し、3,800MBごとに SDCache.0001〜0098 へ自動分割します。"
 $lblNote.ForeColor = [System.Drawing.Color]::DimGray
@@ -627,6 +642,10 @@ function LogTr([string]$key) {
 
 function Get-SelectedTitleId {
     return ($cmbTid.Text.Trim() -split '\s+')[0]
+}
+
+function Get-SelectedGameVersion {
+    return ($cmbVer.Text.Trim() -split '\s+')[0]
 }
 
 function Append-Log([string]$msg) {
@@ -1063,6 +1082,7 @@ $btnRun.Add_Click({
     }
 
     $tid = Get-SelectedTitleId
+    $ver = Get-SelectedGameVersion
     $argsList = @(
         "-NoProfile",
         "-ExecutionPolicy", "Bypass",
@@ -1070,6 +1090,7 @@ $btnRun.Add_Click({
         "-SourceDir", (Quote-WinArg $rowSource.Input.Text.Trim()),
         "-OutputDir", (Quote-WinArg $rowOutput.Input.Text.Trim()),
         "-TitleId", (Quote-WinArg $tid),
+        "-GameVersion", (Quote-WinArg $ver),
         "-StartUniqueId", "$($numStartUid.Value)",
         "-MaxUniqueId", "$($numMaxUid.Value)",
         "-StartCacheSlot", "$($numStartSlot.Value)",
@@ -1078,7 +1099,9 @@ $btnRun.Add_Click({
         "-TjaListFile", (Quote-WinArg $script:selectedTmpFile)
     )
     $baseTxt = $rowBase.Input.Text.Trim()
-    if (-not [string]::IsNullOrWhiteSpace($baseTxt)) {
+    if ($ver -eq 'JP7' -and ($baseTxt -eq $customBase -or [string]::IsNullOrWhiteSpace($baseTxt))) {
+        # JP7: let converter resolve switch_base_readassets_jp7
+    } elseif (-not [string]::IsNullOrWhiteSpace($baseTxt)) {
         $argsList += @("-BaseReadAssetsDir", (Quote-WinArg $baseTxt))
     }
     if ($chkSkipPreview.Checked) { $argsList += "-SkipPreviewAudio" }

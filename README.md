@@ -18,6 +18,11 @@ PC（Steam 版『太鼓の達人 ドンダフルフェスティバル』＋ RF.T
 - ベースとなる Switch 版 `readassets` フォルダ（`musicdata.unity3d` 等を含むフォルダ）
 - 変換したい `.tja` 譜面フォルダ
 
+## 対応バージョン
+
+- `-GameVersion JP62`（既定）/ `JP7` で対象バージョンを切り替えます（GUIでは「バージョン」コンボ）。
+- JP62用ベースは `switch_base_readassets`、JP7用は `switch_base_readassets_jp7` フォルダから読み込みます。JP7用ベースには JP v7.0.0 のRomFSから取得したreadassets一式を配置してください。
+
 ## 使い方
 
 ### GUI から使う場合
