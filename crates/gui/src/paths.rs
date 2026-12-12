@@ -110,6 +110,133 @@ pub fn find_cli_exe(exe_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// One located bridge candidate: the `Bridge.dll` to run via
+/// `dotnet`, plus the game-root hint to pass as `--game-root`
+/// (the bridge itself also honours `$GAME_ROOT` / upward
+/// discovery, but an explicit hint removes the ambiguity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCandidate {
+    pub dll: PathBuf,
+    pub game_root: Option<PathBuf>,
+}
+
+fn ancestors_incl(start: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur = Some(start.to_path_buf());
+    while let Some(p) = cur {
+        cur = p.parent().map(Path::to_path_buf);
+        out.push(p);
+    }
+    out
+}
+
+/// Find the game root by walking up from each start directory
+/// (in order) looking for `BepInEx\plugins\RF.TekaTeka\RF.TekaTeka.dll`
+/// — the plugin the PS GUI auto-loads (`tja_to_switch_gui.ps1:90-107`).
+/// `is_file` is injected so tests can fake the filesystem.
+pub fn find_game_root_with<F: Fn(&Path) -> bool>(starts: &[&Path], is_file: &F) -> Option<PathBuf> {
+    for start in starts {
+        if start.as_os_str().is_empty() {
+            continue;
+        }
+        for ancestor in ancestors_incl(start) {
+            let plugin = ancestor.join("BepInEx/plugins/RF.TekaTeka/RF.TekaTeka.dll");
+            if is_file(&plugin) {
+                return Some(ancestor);
+            }
+        }
+    }
+    None
+}
+
+/// Ordered bridge candidates. Order (first existing wins in
+/// [`find_bridge_with`]):
+/// 1. `$BRIDGE_DLL` env override (game-root hint: `$GAME_ROOT`,
+///    else the derived root);
+/// 2. `Bridge.dll` next to the GUI executable (the shipped
+///    release layout: GUI exe + CLI exe + `Bridge.dll` together);
+/// 3. game-root derivation — `$GAME_ROOT` env, else walk up from
+///    the TJA source dir, then the current dir, then the exe dir,
+///    looking for the plugin DLL (see [`find_game_root_with`]) —
+///    yielding `Bridge.dll` in the game root and `Bridge.dll`
+///    next to the plugin DLL.
+///
+/// Pure over the injected inputs and `is_file` predicate.
+pub fn bridge_candidates<F: Fn(&Path) -> bool>(
+    env_bridge: Option<&Path>,
+    env_game_root: Option<&Path>,
+    exe_dir: &Path,
+    source_dir: &Path,
+    current_dir: &Path,
+    is_file: &F,
+) -> Vec<BridgeCandidate> {
+    let derived_root = env_game_root
+        .map(Path::to_path_buf)
+        .or_else(|| find_game_root_with(&[source_dir, current_dir, exe_dir], is_file));
+    let mut out: Vec<BridgeCandidate> = Vec::new();
+    let mut push = |dll: PathBuf, game_root: Option<PathBuf>| {
+        if !out.iter().any(|c| c.dll == dll) {
+            out.push(BridgeCandidate { dll, game_root });
+        }
+    };
+    if let Some(env_dll) = env_bridge.filter(|p| !p.as_os_str().is_empty()) {
+        push(env_dll.to_path_buf(), derived_root.clone());
+    }
+    push(exe_dir.join("Bridge.dll"), derived_root.clone());
+    if let Some(root) = &derived_root {
+        push(root.join("Bridge.dll"), Some(root.clone()));
+        push(
+            root.join("BepInEx/plugins/RF.TekaTeka/Bridge.dll"),
+            Some(root.clone()),
+        );
+    }
+    out
+}
+
+/// First existing bridge candidate from [`bridge_candidates`],
+/// with the env/dir inputs faked by the caller (tests).
+pub fn find_bridge_with<F: Fn(&Path) -> bool>(
+    env_bridge: Option<&Path>,
+    env_game_root: Option<&Path>,
+    exe_dir: &Path,
+    source_dir: &Path,
+    current_dir: &Path,
+    is_file: &F,
+) -> Option<BridgeCandidate> {
+    bridge_candidates(
+        env_bridge,
+        env_game_root,
+        exe_dir,
+        source_dir,
+        current_dir,
+        is_file,
+    )
+    .into_iter()
+    .find(|c| is_file(&c.dll))
+}
+
+/// Locate the bridge for Select-Unconverted from the real
+/// environment: `$BRIDGE_DLL` / `$GAME_ROOT` overrides, the exe
+/// directory, the TJA source field, and the current dir, using
+/// real filesystem existence checks.
+pub fn find_bridge_dll(exe_dir: &Path, source_dir: &Path) -> Option<BridgeCandidate> {
+    let env_bridge = std::env::var_os("BRIDGE_DLL")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let env_game_root = std::env::var_os("GAME_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let current_dir = std::env::current_dir().unwrap_or_default();
+    find_bridge_with(
+        env_bridge.as_deref(),
+        env_game_root.as_deref(),
+        exe_dir,
+        source_dir,
+        &current_dir,
+        &|p: &Path| p.is_file(),
+    )
+}
+
 /// `Get-SelectedTitleId` (`tja_to_switch_gui.ps1:628-630`): the
 /// first whitespace-separated token of the Title ID combo text.
 pub fn selected_title_id(text: &str) -> &str {
@@ -295,6 +422,93 @@ mod tests {
         assert!(!is_excluded_gui_song(&src, &a, "pop"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_candidate_ordering_and_discovery() {
+        use std::collections::HashSet;
+        // Injected fake filesystem: only these paths "exist".
+        let exe_dir = PathBuf::from("tool");
+        let game = PathBuf::from("game");
+        let source = game.join("TekaSongs/TJAsongs/pop/song");
+        let cwd = PathBuf::from("elsewhere");
+        let plugin_dll = game.join("BepInEx/plugins/RF.TekaTeka/RF.TekaTeka.dll");
+        let env_dll = PathBuf::from("env/Bridge.dll");
+        let exe_sibling = exe_dir.join("Bridge.dll");
+        let root_sibling = game.join("Bridge.dll");
+        let plugin_sibling = game.join("BepInEx/plugins/RF.TekaTeka/Bridge.dll");
+
+        let all: HashSet<PathBuf> = [
+            plugin_dll.clone(),
+            env_dll.clone(),
+            exe_sibling.clone(),
+            root_sibling.clone(),
+            plugin_sibling.clone(),
+        ]
+        .into_iter()
+        .collect();
+        let exists = |p: &Path| all.contains(p);
+
+        // Candidate order: env override, exe sibling, then
+        // game-root siblings (root, plugin dir). Game root derived
+        // by walking up from the TJA source to the plugin DLL.
+        let cands = bridge_candidates(Some(&env_dll), None, &exe_dir, &source, &cwd, &exists);
+        let dlls: Vec<PathBuf> = cands.iter().map(|c| c.dll.clone()).collect();
+        assert_eq!(
+            dlls,
+            vec![
+                env_dll.clone(),
+                exe_sibling.clone(),
+                root_sibling.clone(),
+                plugin_sibling.clone()
+            ]
+        );
+        assert!(
+            cands
+                .iter()
+                .all(|c| c.game_root.as_deref() == Some(game.as_path())),
+            "every candidate should carry the derived game root: {cands:?}"
+        );
+
+        // find_bridge_dll: first existing candidate wins.
+        let pick = |existing: &[PathBuf], env: Option<&Path>, game_env: Option<&Path>| {
+            let set: HashSet<PathBuf> = existing.iter().cloned().collect();
+            find_bridge_with(env, game_env, &exe_dir, &source, &cwd, &|p: &Path| {
+                set.contains(p)
+            })
+        };
+        assert_eq!(
+            pick(
+                &[env_dll.clone(), exe_sibling.clone()],
+                Some(&env_dll),
+                None
+            )
+            .map(|c| c.dll),
+            Some(env_dll.clone())
+        );
+        // Env override set but missing on disk: fall through.
+        assert_eq!(
+            pick(&[exe_sibling.clone()], Some(&env_dll), None).map(|c| c.dll),
+            Some(exe_sibling.clone())
+        );
+        // No exe sibling: game-root sibling, hint = derived root.
+        let found = pick(&[plugin_dll.clone(), root_sibling.clone()], None, None)
+            .expect("game-root sibling should be found");
+        assert_eq!(found.dll, root_sibling);
+        assert_eq!(found.game_root.as_deref(), Some(game.as_path()));
+        // Only the plugin-dir sibling exists.
+        assert_eq!(
+            pick(&[plugin_dll.clone(), plugin_sibling.clone()], None, None).map(|c| c.dll),
+            Some(plugin_sibling.clone())
+        );
+        // GAME_ROOT env alone (no plugin marker) still yields the
+        // game-root sibling candidate with that root as hint.
+        let found = pick(&[root_sibling.clone()], None, Some(&game))
+            .expect("GAME_ROOT env should yield root sibling");
+        assert_eq!(found.dll, root_sibling);
+        assert_eq!(found.game_root.as_deref(), Some(game.as_path()));
+        // Nothing exists anywhere: no bridge.
+        assert_eq!(pick(&[], None, None), None);
     }
 
     #[test]

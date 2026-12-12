@@ -464,16 +464,23 @@ impl UIState {
     }
 
     fn stop(&mut self) {
-        if let Some(handle) = &self.child {
-            kill_tree(handle.child.id());
+        let stopped = match self.child.as_mut() {
+            Some(handle) => {
+                kill_tree(&mut handle.child);
+                true
+            }
+            None => false,
+        };
+        if stopped {
             self.log(i18n::log_tr("LogStopped").to_owned());
         }
     }
 
     fn kill_child_quiet(&mut self) {
         if let Some(mut handle) = self.child.take() {
-            kill_tree(handle.child.id());
-            let _ = handle.child.wait();
+            // kill_tree includes a bounded wait, so window close
+            // can never block forever on a failed kill.
+            kill_tree(&mut handle.child);
         }
     }
 
@@ -543,12 +550,6 @@ impl UIState {
 
     fn select_unconverted(&mut self) {
         let exe = exe_dir();
-        let root = paths::game_root_from(&exe);
-        let game_root_arg = if root.join("BepInEx").is_dir() {
-            Some(root.clone())
-        } else {
-            None
-        };
         let targets: Vec<PathBuf> = self
             .songs
             .iter()
@@ -560,8 +561,11 @@ impl UIState {
         // when MurmurHash2 is unavailable it logs a warning and
         // leaves the current selection untouched. The Rust port
         // gets the exact plugin hash from the bridge `compute_hash`
-        // op (which loads the same plugin method) via `BRIDGE_DLL`.
-        let hashes = match compute_hashes(&targets, game_root_arg.as_deref()) {
+        // op (which loads the same plugin method); the bridge is
+        // discovered without any env var (see
+        // `paths::find_bridge_dll` for the candidate order).
+        let source_dir = PathBuf::from(self.source.trim());
+        let hashes = match compute_hashes(&targets, &exe, &source_dir) {
             Ok(h) => h,
             Err(_) => {
                 self.log(i18n::log_tr("WarnNoHash").to_owned());
@@ -670,8 +674,20 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
     });
 }
 
-fn kill_tree(pid: u32) {
-    // Mirrors the PowerShell runner's tree kill (`Kill(true)`).
+/// Kill a child process tree (mirrors the PowerShell runner's
+/// `Kill(true)`), falling back to `Child::kill` when `taskkill`
+/// cannot be spawned or reports failure, then wait for exit with
+/// a bounded retry loop so callers (Stop, window close) never
+/// block unboundedly on a failed kill. On timeout we give up
+/// waiting rather than hang; dropping the `Child` handle then
+/// detaches (Rust does not kill on drop) — a last-resort path
+/// that a successful `taskkill /T /F` or `Child::kill` should
+/// never reach.
+fn kill_tree(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let pid = child.id();
     let killed = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdin(Stdio::null())
@@ -681,27 +697,51 @@ fn kill_tree(pid: u32) {
         .map(|s| s.success())
         .unwrap_or(false);
     if !killed {
-        // Direct-kill fallback is handled by the caller holding the
-        // Child handle where available; nothing more to do here.
+        let _ = child.kill();
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
     }
 }
 
 /// Bridge `compute_hash` batch: plugin MurmurHash2 over raw file
 /// bytes, formatted `tja{hash:08x}` (the PowerShell GUI's
 /// `ComputeSongIdsParallel`).
+///
+/// The bridge is discovered via `paths::find_bridge_dll`
+/// (`$BRIDGE_DLL` → exe-dir sibling → game-root siblings; see
+/// `paths::bridge_candidates` for the documented order) — no env
+/// var is required for the shipped layout. No bridge anywhere is
+/// an error the caller turns into the PS `WarnNoHash` log. Every
+/// path after spawn cleans up the bridge child (stdin drop is
+/// the bridge's EOF exit; `kill_tree` then handles success,
+/// failure, and hung children alike) — the child is never
+/// leaked. The response read runs on a reader thread with a
+/// timeout so a hung bridge cannot block the UI thread forever.
 fn compute_hashes(
     paths: &[PathBuf],
-    game_root: Option<&Path>,
+    exe_dir: &Path,
+    source_dir: &Path,
 ) -> Result<HashMap<PathBuf, String>, String> {
     if paths.is_empty() {
         return Ok(HashMap::new());
     }
-    let dll = std::env::var_os("BRIDGE_DLL")
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "BRIDGE_DLL is not set".to_owned())?;
+    let candidate = paths::find_bridge_dll(exe_dir, source_dir)
+        .ok_or_else(|| "no Bridge.dll found".to_owned())?;
     let mut cmd = Command::new("dotnet");
-    cmd.arg(&dll);
-    if let Some(gr) = game_root {
+    cmd.arg(&candidate.dll);
+    if let Some(gr) = &candidate.game_root {
         cmd.arg("--game-root").arg(gr);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -714,25 +754,52 @@ fn compute_hashes(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch bridge: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("bridge stdin unavailable")?;
-    let stdout = child.stdout.take().ok_or("bridge stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
 
-    let req_paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-    let req = serde_json::json!({"id": 1, "op": "compute_hash", "paths": req_paths});
-    writeln!(stdin, "{req}").map_err(|e| format!("write to bridge: {e}"))?;
-    let _ = stdin.flush();
-
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("read from bridge: {e}"))?;
-    let resp: Value =
-        serde_json::from_str(line.trim()).map_err(|e| format!("invalid bridge response: {e}"))?;
-    let _ = writeln!(stdin, "{{\"id\":2,\"op\":\"end\"}}");
-    let _ = stdin.flush();
-    drop(stdin);
-    let _ = child.wait();
+    // From here on, every path must clean up `child`. The outcome
+    // closure owns stdin (dropped at closure return = EOF = the
+    // bridge's exit signal) and hands stdout to a reader thread;
+    // cleanup below runs unconditionally before any return.
+    let outcome: Result<Value, String> = (|| {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "bridge stdin unavailable".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "bridge stdout unavailable".to_owned())?;
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut br = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match br.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line.clone()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let req_paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        let req = serde_json::json!({"id": 1, "op": "compute_hash", "paths": req_paths});
+        writeln!(stdin, "{req}").map_err(|e| format!("write to bridge: {e}"))?;
+        let _ = stdin.flush();
+        let line = rx
+            .recv_timeout(Duration::from_secs(120))
+            .map_err(|e| format!("read from bridge: {e}"))?;
+        if line.trim().is_empty() {
+            return Err("bridge closed the connection unexpectedly".to_owned());
+        }
+        let resp: Value = serde_json::from_str(line.trim())
+            .map_err(|e| format!("invalid bridge response: {e}"))?;
+        Ok(resp)
+    })();
+    kill_tree(&mut child);
+    let resp = outcome?;
 
     if resp.get("ok") != Some(&Value::Bool(true)) {
         return Err(resp
@@ -1408,5 +1475,27 @@ mod tests {
         s.title_id_text = i18n::tr(Lang::En, "TidUsEu").to_owned();
         s.apply_language(Lang::Ja);
         assert_eq!(s.title_id_text, i18n::tr(Lang::Ja, "TidUsEu"));
+    }
+
+    #[test]
+    fn kill_tree_on_exited_child_returns() {
+        // Already-exited children must short-circuit via try_wait
+        // (no taskkill, no bounded-wait hang).
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cmd");
+        child.wait().expect("wait cmd");
+        kill_tree(&mut child);
+    }
+
+    #[test]
+    fn compute_hashes_empty_paths_needs_no_bridge() {
+        let hashes =
+            compute_hashes(&[], Path::new("no-such-exe-dir"), Path::new("x")).expect("empty batch");
+        assert!(hashes.is_empty());
     }
 }
