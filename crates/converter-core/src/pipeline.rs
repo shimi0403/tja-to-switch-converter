@@ -380,7 +380,8 @@ fn resolve_base_read_assets(
         if p.join("musicdata.unity3d").is_file() {
             if let Some(c) = candidate {
                 if p != c {
-                    pln!(tx, 
+                    pln!(
+                        tx,
                         "Warning: musicdata.unity3d was not found in '{}'; falling back to '{}'.",
                         c.display(),
                         p.display()
@@ -392,7 +393,8 @@ fn resolve_base_read_assets(
         if let Some(found) = find_musicdata_dir(p, 6) {
             if let Some(c) = candidate {
                 if found != c && *p != c {
-                    pln!(tx, 
+                    pln!(
+                        tx,
                         "Warning: musicdata.unity3d was not found in '{}'; falling back to '{}'.",
                         c.display(),
                         found.display()
@@ -1811,18 +1813,22 @@ pub fn run(
         .join("StreamingAssets")
         .join("ReadAssets");
 
-    pln!(tx, 
+    pln!(
+        tx,
         "=== {} Converter (Standalone Parallel Cache Mode / x{max_parallel}) - By {} ===",
-        args.pack_name, args.credit_name
+        args.pack_name,
+        args.credit_name
     );
     pln!(tx, "Source TJA Dir     : {}", args.source_dir.display());
     pln!(tx, "Base ReadAssets Dir: {}", base_read_assets.display());
     pln!(tx, "Output Root Dir    : {}", output_dir.display());
     pln!(tx, "Title ID           : {}", args.title_id);
     pln!(tx, "Game Version       : {}", args.game_version);
-    pln!(tx, 
+    pln!(
+        tx,
         "Cache Slots        : SDCache.{:04}.. (Max {} MB/slot)",
-        args.start_cache_slot, args.max_slot_mb
+        args.start_cache_slot,
+        args.max_slot_mb
     );
 
     // --- output layout (tja_to_switch.ps1:186-204) ---
@@ -1852,7 +1858,8 @@ pub fn run(
     } else {
         base_read_assets.clone()
     };
-    pln!(tx, 
+    pln!(
+        tx,
         "Loading metadata bundles from: {} ({})",
         load_dir.display(),
         if use_existing_out {
@@ -1907,7 +1914,8 @@ pub fn run(
                     && obj_i64(it, "Id").is_some_and(|id| removed_uids.contains(&id)))
             });
         }
-        pln!(tx, 
+        pln!(
+            tx,
             "Standalone mode: stripped {} external cache song(s), kept {} base song(s).",
             removed_ids.len(),
             mi.items.len()
@@ -2022,12 +2030,15 @@ pub fn run(
                         wd.items.push(Value::Object(obj));
                         added += 1;
                     }
-                    pln!(tx, 
+                    let _ = tx.send(PipelineEvent::Log(format!(
                         "Merged {added} missing UI word entries from Steam ReadAssets (search UI enabled)."
-                    );
+                    )));
                 }
                 Err(e) => {
-                    pln!(tx, "Warning: Failed to merge Steam newwordlist.bin UI keys: {e}");
+                    pln!(
+                        tx,
+                        "Warning: Failed to merge Steam newwordlist.bin UI keys: {e}"
+                    );
                 }
             }
         }
@@ -2133,11 +2144,15 @@ pub fn run(
             write_metadata_bundles(&custom_base, &mi, &sd, &wd, &ip, &base_music)
         })();
         match cache_result {
-            Ok(()) => pln!(tx, 
+            Ok(()) => pln!(
+                tx,
                 "Saved clean standalone base readassets to: {}",
                 custom_base.display()
             ),
-            Err(e) => pln!(tx, "Warning: Failed to cache standalone base readassets: {e}"),
+            Err(e) => pln!(
+                tx,
+                "Warning: Failed to cache standalone base readassets: {e}"
+            ),
         }
     }
 
@@ -2209,7 +2224,10 @@ pub fn run(
     // --- discovery (554-575) ---
     let tja_files = discover_tja_files(args)?;
     let total_count = tja_files.len();
-    pln!(tx, "Found {total_count} TJA file(s) to convert (Parallelism: x{max_parallel}).");
+    pln!(
+        tx,
+        "Found {total_count} TJA file(s) to convert (Parallelism: x{max_parallel})."
+    );
     let mut progress = Progress::new(total_count, Some(tx.clone()));
 
     let mut converted_count = 0usize;
@@ -2295,7 +2313,8 @@ pub fn run(
                         continue;
                     }
                     if let Some(err) = &pre.error {
-                        pln!(tx, 
+                        pln!(
+                            tx,
                             "Warning: Failed during pre-check '{}': {err}",
                             tja_path.display()
                         );
@@ -2319,9 +2338,9 @@ pub fn run(
                                         .join(format!("{preview_file_name}.acb"))
                                         .is_file();
                                 if scan.existing_files.contains_key(&exist_bundle) && preview_ok {
-                                    pln!(tx, 
-                                    "[Skip] '{base_name}' ({song_id} / uid={exist_uid}) is already converted."
-                                );
+                                    let _ = tx.send(PipelineEvent::Log(format!(
+                                        "[Skip] '{base_name}' ({song_id} / uid={exist_uid}) is already converted."
+                                    )));
                                     skipped_existing += 1;
                                     progress.inc();
                                     continue;
@@ -2336,7 +2355,8 @@ pub fn run(
                         && ((!norm_ja.is_empty() && existing_titles.contains(&norm_ja))
                             || (!norm_en.is_empty() && existing_titles.contains(&norm_en)))
                     {
-                        pln!(tx, 
+                        pln!(
+                            tx,
                             "[Skip Duplicate] '{base_name}' (title='{}')",
                             pre.titles.t_default
                         );
@@ -2352,7 +2372,8 @@ pub fn run(
                     // declared wave always skips. Mirrored here.
                     let wave_path = song_dir.join(&pre.wave);
                     if !wave_path.is_file() {
-                        pln!(tx, 
+                        pln!(
+                            tx,
                             "Warning: Skipping '{}' (audio file '{}' not found)",
                             tja_path.file_name().unwrap_or_default().to_string_lossy(),
                             pre.wave
@@ -2374,10 +2395,10 @@ pub fn run(
                         {
                             Some(u) => u,
                             None => {
-                                pln!(tx, 
+                                let _ = tx.send(PipelineEvent::Log(format!(
                                     "Warning: Failed during pre-check '{}': existing entry for {song_id} has no valid uniqueId",
                                     tja_path.display()
-                                );
+                                )));
                                 progress.inc();
                                 continue;
                             }
@@ -2415,11 +2436,11 @@ pub fn run(
                                 u
                             }
                             None => {
-                                pln!(tx, 
+                                let _ = tx.send(PipelineEvent::Log(format!(
                                     "Warning: Failed during pre-check '{}': No free UniqueId slots remaining (max={}). Increase -MaxUniqueId.",
                                     tja_path.display(),
                                     args.max_unique_id
-                                );
+                                )));
                                 progress.inc();
                                 continue;
                             }
@@ -2526,9 +2547,11 @@ pub fn run(
                             };
                             if !args.include_non_standard && (is_excl || genre_no < 0) {
                                 let wk = &work_items[idx];
-                                pln!(tx, 
+                                pln!(
+                                    tx,
                                     "[Exclude] '{}' (unsupported or unknown genre: '{}')",
-                                    wk.base_name, wk.genre
+                                    wk.base_name,
+                                    wk.genre
                                 );
                                 excluded_count += 1;
                                 progress.inc();
@@ -2550,7 +2573,8 @@ pub fn run(
                             match build {
                                 Ok(bundle_size) => {
                                     let wk = &work_items[idx];
-                                    pln!(tx, 
+                                    pln!(
+                                        tx,
                                         "[{}/{}] Converted '{}' -> {} (uid={}, {})",
                                         progress.next_cur(),
                                         total_count,
@@ -2569,7 +2593,8 @@ pub fn run(
                                 Err(e) => {
                                     // ConvertAll reports per-song failures
                                     // on stdout (UnityFsHelper.cs:1315).
-                                    pln!(tx, 
+                                    pln!(
+                                        tx,
                                         "Failed to convert '{}': {e}",
                                         work_items[idx].tja_path.display()
                                     );
@@ -2857,7 +2882,8 @@ pub fn run(
     }
 
     // --- write metadata bundles (889-891) ---
-    pln!(tx, 
+    pln!(
+        tx,
         "Packing ReadAssets UnityFS bundles in parallel ({} total songs)...",
         mi.items.len()
     );
@@ -2877,12 +2903,14 @@ pub fn run(
                 .to_owned()
         }
     };
-    pln!(tx, 
+    pln!(
+        tx,
         "Done in {elapsed_text}s (x{max_parallel})! Newly converted: {converted_count}, \
          Skipped(existing): {skipped_existing}, Skipped(duplicate): {duplicate_count}, \
          Excluded(genre/dojo): {excluded_count}"
     );
-    pln!(tx, 
+    pln!(
+        tx,
         "  RomFS  : {}\\atmosphere\\contents\\{}",
         output_dir.display(),
         args.title_id
@@ -2898,7 +2926,8 @@ pub fn run(
                         .count()
                 })
                 .unwrap_or(0);
-            pln!(tx, 
+            pln!(
+                tx,
                 "    SDCache.{slot_num:04} : {cnt} file(s), {} MB",
                 fmt_mb(*bytes)
             );
@@ -2928,7 +2957,8 @@ pub fn run(
             .join("atmosphere")
             .join("contents")
             .join(&args.title_id);
-        pln!(tx, 
+        pln!(
+            tx,
             "Syncing atmosphere RomFS to Switch SD ({}) via robocopy /MT:16...",
             sd_atmo.display()
         );
@@ -2938,9 +2968,10 @@ pub fn run(
             .args(["/E", "/XO", "/MT:16", "/NFL", "/NDL", "/NJH"])
             .status()?;
         let _ = status; // robocopy exit codes 0-7 are success-ish; PowerShell script ignores it.
-        pln!(tx, 
+        let _ = tx.send(PipelineEvent::Log(
             "SD Sync completed! (Note: Import Cache Data\\SDCache.XXXX via JKSV or DBI MTP Responder.)"
-        );
+                .to_string(),
+        ));
     }
 
     Ok(Summary {
