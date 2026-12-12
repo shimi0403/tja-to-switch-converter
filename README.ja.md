@@ -17,7 +17,7 @@ JP v6.2.0 / JP v7.0.0 / US v7.0.0 / ASIA v6.2.0。GUIの「バージョン」で
 ## 必要なもの
 
 - Windows 10 / 11
-- Steam版ゲーム + RF.TekaTeka
+- RF.TekaTekaプラグインDLL（リリースzip内の `BepInEx\plugins\RF.TekaTeka`。Steam版ゲーム自体は不要です）
 
 ## 免責事項
 
