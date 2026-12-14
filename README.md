@@ -8,7 +8,7 @@ Converts TJA charts directly into Switch RomFS data (`atmosphere/contents/<Title
 
 - Windows 10/11
 - [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0+** installed on Switch (`romfs_cache`)
-- `tja2fumen.dll` next to `tja-to-switch-gui.exe` (included in releases; also available via [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) or `TJA2FUMEN_DLL`). Steam, `BepInEx`, `RF.TekaTeka.dll`, and `SonicAudioLib.dll` are not required.
+- `tja2fumen.dll` next to `tja-to-switch-gui.exe` (included in releases; also available via [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) or `TJA2FUMEN_DLL`)
 - Switch `readassets` folder containing `musicdata.unity3d` ([TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku))
 
 ## Supported Versions

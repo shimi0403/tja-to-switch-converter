@@ -8,7 +8,7 @@ TJA譜面をNintendo Switch版『太鼓の達人 ドンダフルフェスティ�
 
 - Windows 10 / 11
 - Switch本体への [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0以上**（`romfs_cache`）の導入
-- `tja2fumen.dll`（リリースzipに同梱。`tja-to-switch-gui.exe` と同じフォルダに配置、または環境変数 `TJA2FUMEN_DLL` で指定。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からも入手可）。Steam版ゲーム、`BepInEx`、`RF.TekaTeka.dll`、`SonicAudioLib.dll` は不要です。
+- `tja2fumen.dll`（リリースzipに同梱。`tja-to-switch-gui.exe` と同じフォルダに配置、または環境変数 `TJA2FUMEN_DLL` で指定。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からも入手可）
 - Switch版の `readassets` フォルダ（`musicdata.unity3d` を含むもの。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku)）
 
 ## 対応バージョンとベースアセット配置
