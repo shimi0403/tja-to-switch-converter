@@ -2,37 +2,33 @@
 
 [日本語](README.ja.md) | **English**
 
-Convert TJA charts into Nintendo Switch cache data (SDCache) for Taiko no Tatsujin: Rhythm Festival.
+Convert TJA charts directly into Nintendo Switch RomFS data (`atmosphere/contents/<TitleID>/romfs/Data/StreamingAssets/Cache/`) for Taiko no Tatsujin: Rhythm Festival.
 
 ## Supported versions
 
 JP v6.2.0 / JP v7.0.0 / US v7.0.0 / ASIA v6.2.0 — select the version in the GUI.
 
+## Prerequisite (Switch side)
+
+Requires [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0+** (`romfs_cache` + save slot expansion) installed on your Switch. Because song bundles are loaded directly from `romfs/Data/StreamingAssets/Cache/`, no `SDCache` splitting or JKSV/DBI Cache Storage import is needed.
+
 ## How to use
 
-1. Prepare the Steam game (with RF.TekaTeka) and a Switch `readassets` folder.
-2. Launch `tja-to-switch-gui.exe`, set the folders, and convert.
-3. Copy `atmosphere/contents` to the SD card and import `SDCache` into your save data (e.g. with JKSV).
+1. Place a Switch `readassets` folder (containing `musicdata.unity3d`) next to `tja-to-switch-gui.exe` (or select it in the GUI).
+2. Launch `tja-to-switch-gui.exe`, select your TJA songs, and convert.
+3. Copy `atmosphere/contents` from the output folder to your Switch SD card (or set the SD Sync Drive in the GUI).
 
 ## Requirements
 
 - Windows 10/11
-- RF.TekaTeka plugin DLLs (`BepInEx\plugins\RF.TekaTeka` in the release zip; the Steam game itself is not required)
+- `tja2fumen.dll` next to `tja-to-switch-gui.exe` and `Bridge.exe` (`RF.TekaTeka.dll`, `SonicAudioLib.dll`, `BepInEx`, and the Steam game are **not** required)
 - A Switch-version `readassets` folder (containing `musicdata.unity3d`)
 
 ## Required files and where to put them
 
-Both the RF.TekaTeka plugin and the Switch `readassets` can be downloaded from [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku).
+### `tja2fumen.dll`
 
-### RF.TekaTeka plugin DLLs
-
-The release zip already includes them under `BepInEx\plugins\RF.TekaTeka\` — keep that folder as-is next to `tja-to-switch-gui.exe`. When building from source (or to update the plugin), place the DLLs (`RF.TekaTeka.dll`, `tja2fumen.dll`, `SonicAudioLib.dll`, and their dependencies) in:
-
-```
-<game root>\BepInEx\plugins\RF.TekaTeka\
-```
-
-The game root is auto-detected from that folder (a folder containing `BepInEx\plugins\RF.TekaTeka\RF.TekaTeka.dll`), or set it explicitly with the `GAME_ROOT` environment variable.
+Place `tja2fumen.dll` next to `tja-to-switch-gui.exe` / `Bridge.exe` (or set `TJA2FUMEN_DLL` to its path). It can be obtained from [tja2fumen](https://github.com/TekaTeka/tja2fumen) / [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku).
 
 ### Switch readassets (base assets)
 

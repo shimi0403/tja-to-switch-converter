@@ -103,38 +103,17 @@ public static class BridgeProtocol
     }
 
     // ---- pre_scan ----------------------------------------------------
-    // Mirrors TjaQuickMetaReader.PreScanParallel getters (UnityFsHelper.cs)
-    // but always calls FromFile: genre exclusion is the caller's (Rust)
-    // rule, so every path gets its FileHash. `file_hash` is the raw
-    // uint32 number; Rust formats it as tja{hash:x8}.
+    // Uses MurmurHash2.Hash(rawBytes) + tja2fumen Parsers.ParseTja and
+    // Converters.ConvertTjaToFumen directly (replacing RF.TekaTeka's
+    // TjaSongInfo.FromFile). `file_hash` is the raw uint32 number;
+    // Rust formats it as tja{hash:x8}.
     private static string HandlePreScan(JsonElement req, long id, GameBinder binder)
     {
         var paths = GetStringArray(req, "paths");
         if (paths == null)
             return Err(id, "pre_scan requires a 'paths' array of strings");
 
-        var fromFile = binder.FromFileMethod;
-        var infoType = fromFile.ReturnType;
-        var getHash = BuildGetter(infoType, "FileHash");
-        var getTitleJa = BuildGetter(infoType, "TitleJA");
-        var getTitle = BuildGetter(infoType, "Title");
-        var getTitleEn = BuildGetter(infoType, "TitleEN");
-        var getTitleTw = BuildGetter(infoType, "TitleTW");
-        var getTitleCn = BuildGetter(infoType, "TitleCN");
-        var getTitleKo = BuildGetter(infoType, "TitleKO");
-        var getSubJa = BuildGetter(infoType, "SubtitleJA");
-        var getSub = BuildGetter(infoType, "Subtitle");
-        var getSubEn = BuildGetter(infoType, "SubtitleEN");
-        var getSubTw = BuildGetter(infoType, "SubtitleTW");
-        var getSubCn = BuildGetter(infoType, "SubtitleCN");
-        var getSubKo = BuildGetter(infoType, "SubtitleKO");
-        var getWave = BuildGetter(infoType, "Wave");
-        var getDelay = BuildGetter(infoType, "SongDelay");
-        var getDemo = BuildGetter(infoType, "DemoStart");
-        var getStars = BuildGetter(infoType, "Stars");
-        var getShinuchi = BuildGetter(infoType, "ShinuchiScores");
-        var getBranches = BuildGetter(infoType, "Branches");
-
+        var ctx = binder.Converter;
         var items = new JsonObject[paths.Length];
         Parallel.ForEach(
             Enumerable.Range(0, paths.Length),
@@ -144,37 +123,80 @@ public static class BridgeProtocol
                 string path = paths[i];
                 try
                 {
-                    object info = fromFile.Invoke(null, new object[] { path });
-                    if (info == null)
-                        throw new InvalidOperationException("TjaSongInfo.FromFile returned null.");
+                    byte[] rawBytes = File.ReadAllBytes(path);
+                    uint fileHash = MurmurHash2.Hash(rawBytes);
 
-                    string tRawJa = (string)getTitleJa(info);
-                    string tDef = StripTags(!string.IsNullOrEmpty(tRawJa) ? tRawJa : (string)getTitle(info));
-                    string tEn = StripTags((string)getTitleEn(info));
-                    string sRawJa = (string)getSubJa(info);
-                    string sDef = StripTags(!string.IsNullOrEmpty(sRawJa) ? sRawJa : (string)getSub(info));
-                    string sEn = StripTags((string)getSubEn(info));
+                    object parsed = ctx.ParseTja.Invoke(null, new object[] { path });
+                    if (parsed == null)
+                        throw new InvalidOperationException("Parsers.ParseTja returned null.");
+
+                    var courses = GameBinder.GetMemberValue(parsed, "courses") as IDictionary;
+                    var stars = new int[5];
+                    var shinuchi = new int[5];
+                    var branches = new bool[5];
+                    float songDelay = 0f;
+
+                    for (int ci = 0; ci < Math.Min(5, ctx.CourseNames.Length); ci++)
+                    {
+                        string cn = ctx.CourseNames[ci];
+                        if (courses == null || !courses.Contains(cn)) continue;
+                        object tjaCourse = courses[cn];
+                        if (tjaCourse == null) continue;
+
+                        object fc = ctx.ConvertTjaToFumen.Invoke(null, new object[] { cn, tjaCourse, true });
+                        if (fc != null)
+                        {
+                            shinuchi[ci] = Convert.ToInt32(GameBinder.GetMemberValue(fc, "shinuchiScore"));
+                            if (GameBinder.GetMemberValue(fc, "measures") is IList measures && measures.Count > 0)
+                            {
+                                float bpm = Convert.ToSingle(GameBinder.GetMemberValue(measures[0], "bpm"));
+                                if (float.IsFinite(bpm) && bpm > 0f)
+                                {
+                                    float delay = (60.0f / bpm) * 1000.0f * 4.0f;
+                                    if (float.IsFinite(delay))
+                                        songDelay = delay;
+                                }
+                            }
+                        }
+                        stars[ci] = Convert.ToInt32(GameBinder.GetMemberValue(tjaCourse, "level"));
+                        branches[ci] = Convert.ToBoolean(GameBinder.GetMemberValue(tjaCourse, "hasBranches"));
+                    }
+
+                    object meta = GameBinder.GetMemberValue(parsed, "metadata");
+                    string title = (string)GameBinder.GetMemberValue(meta, "title") ?? "";
+                    string titleJa = (string)GameBinder.GetMemberValue(meta, "titleJA") ?? "";
+                    string tDef = StripTags(!string.IsNullOrEmpty(titleJa) ? titleJa : title);
+                    string tEn = StripTags((string)GameBinder.GetMemberValue(meta, "titleEN"));
+
+                    string sub = (string)GameBinder.GetMemberValue(meta, "subtitle") ?? "";
+                    string subJa = (string)GameBinder.GetMemberValue(meta, "subtitleJA") ?? "";
+                    string sDef = StripTags(!string.IsNullOrEmpty(subJa) ? subJa : sub);
+                    string sEn = StripTags((string)GameBinder.GetMemberValue(meta, "subtitleEN"));
+
+                    string wave = (string)GameBinder.GetMemberValue(meta, "wave") ?? "";
+                    double demoStart = Convert.ToDouble(GameBinder.GetMemberValue(meta, "demoStart"));
+                    if (!double.IsFinite(demoStart)) demoStart = 0.0;
 
                     items[i] = new JsonObject
                     {
                         ["path"] = path,
-                        ["file_hash"] = JsonValue.Create(Convert.ToUInt32(getHash(info))),
+                        ["file_hash"] = JsonValue.Create(fileHash),
                         ["title_ja"] = tDef,
                         ["title_en"] = Fallback(tEn, tDef),
-                        ["title_tw"] = Fallback(StripTags((string)getTitleTw(info)), tDef),
-                        ["title_cn"] = Fallback(StripTags((string)getTitleCn(info)), tDef),
-                        ["title_ko"] = Fallback(StripTags((string)getTitleKo(info)), tDef),
+                        ["title_tw"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "titleTW")), tDef),
+                        ["title_cn"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "titleCN")), tDef),
+                        ["title_ko"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "titleKO")), tDef),
                         ["subtitle_ja"] = sDef,
                         ["subtitle_en"] = Fallback(sEn, sDef),
-                        ["subtitle_tw"] = Fallback(StripTags((string)getSubTw(info)), sDef),
-                        ["subtitle_cn"] = Fallback(StripTags((string)getSubCn(info)), sDef),
-                        ["subtitle_ko"] = Fallback(StripTags((string)getSubKo(info)), sDef),
-                        ["wave"] = (string)getWave(info) ?? "",
-                        ["song_delay"] = JsonValue.Create(Convert.ToInt32(getDelay(info))),
-                        ["demo_start"] = JsonValue.Create(Convert.ToDouble(getDemo(info))),
-                        ["stars"] = ToJsonIntArray5(getStars(info)),
-                        ["shinuchi_scores"] = ToJsonIntArray5(getShinuchi(info)),
-                        ["branches"] = ToJsonBoolArray5(getBranches(info)),
+                        ["subtitle_tw"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "subtitleTW")), sDef),
+                        ["subtitle_cn"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "subtitleCN")), sDef),
+                        ["subtitle_ko"] = Fallback(StripTags((string)GameBinder.GetMemberValue(meta, "subtitleKO")), sDef),
+                        ["wave"] = wave,
+                        ["song_delay"] = JsonValue.Create(float.IsFinite(songDelay) ? Convert.ToInt32(songDelay) : 0),
+                        ["demo_start"] = JsonValue.Create(demoStart),
+                        ["stars"] = ToJsonIntArray5(stars),
+                        ["shinuchi_scores"] = ToJsonIntArray5(shinuchi),
+                        ["branches"] = ToJsonBoolArray5(branches),
                     };
                 }
                 catch (Exception ex)
@@ -191,11 +213,9 @@ public static class BridgeProtocol
     }
 
     // ---- compute_hash (diagnostic only) ------------------------------
-    // MurmurHash2.Hash(file bytes), mirroring ComputeSongIdsParallel.
-    // Song IDs come from pre_scan FileHash, not from this op.
+    // Built-in MurmurHash2.Hash(file bytes) (no external DLLs needed).
     private static string HandleComputeHash(JsonElement req, long id, GameBinder binder)
     {
-        var method = binder.MurmurHashMethod;
         var paths = GetStringArray(req, "paths");
         if (paths != null)
         {
@@ -208,7 +228,7 @@ public static class BridgeProtocol
                     try
                     {
                         byte[] bytes = File.ReadAllBytes(paths[i]);
-                        uint hash = Convert.ToUInt32(method.Invoke(null, new object[] { bytes }));
+                        uint hash = MurmurHash2.Hash(bytes);
                         items[i] = new JsonObject
                         {
                             ["path"] = paths[i],
@@ -231,7 +251,7 @@ public static class BridgeProtocol
         if (string.IsNullOrEmpty(path))
             return Err(id, "compute_hash requires 'path' (string) or 'paths' (array)");
         byte[] data = File.ReadAllBytes(path);
-        uint h = Convert.ToUInt32(method.Invoke(null, new object[] { data }));
+        uint h = MurmurHash2.Hash(data);
         return Ok(id, new JsonObject { ["hash"] = JsonValue.Create(h) });
     }
 
@@ -512,19 +532,6 @@ public static class BridgeProtocol
 
     private static string Fallback(string value, string fallback) =>
         string.IsNullOrEmpty(value) ? fallback : value;
-
-    // Port of TjaQuickMetaReader.BuildGetter (UnityFsHelper.cs).
-    private static Func<object, object> BuildGetter(Type t, string name)
-    {
-        const System.Reflection.BindingFlags flags =
-            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
-            | System.Reflection.BindingFlags.Instance;
-        var f = t.GetField(name, flags);
-        if (f != null) return obj => f.GetValue(obj);
-        var p = t.GetProperty(name, flags);
-        if (p != null) return obj => p.GetValue(obj, null);
-        return _ => null;
-    }
 
     private static JsonArray ToJsonIntArray5(object val)
     {

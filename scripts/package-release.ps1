@@ -4,15 +4,14 @@
     dist\tja-to-switch-win-x64\
       tja-to-switch-gui.exe   (double-click this one)
       Bridge.exe              (self-contained single-file, launched directly)
-      BepInEx\plugins\RF.TekaTeka\*.dll  (TekaTeka plugin DLLs, when found)
+      tja2fumen.dll           (only external converter library needed; when found)
 
-  The GUI finds Bridge.exe next to itself and passes it to the
-  pipeline automatically. No .NET runtime installation is required
-  (self-contained single-file publish).
+  The GUI finds Bridge.exe next to itself and launches it automatically.
+  No .NET runtime, Steam game, BepInEx, or RF.TekaTeka.dll is required.
 #>
 param(
     [string]$OutDir = "",
-    [string]$TekaTekaDir = ""
+    [string]$Tja2FumenDll = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,28 +43,40 @@ try {
 Write-Host "== copy Rust executable =="
 Copy-Item (Join-Path $root "target\release\tja-to-switch-gui.exe") $OutDir -Force
 
-Write-Host "== copy TekaTeka plugin DLLs (standalone mode) =="
-if ([string]::IsNullOrWhiteSpace($TekaTekaDir)) {
+Write-Host "== copy tja2fumen.dll (no RF.TekaTeka / BepInEx required) =="
+if (-not [string]::IsNullOrWhiteSpace($Tja2FumenDll) -and (Test-Path $Tja2FumenDll -PathType Container)) {
+    $Tja2FumenDll = Join-Path $Tja2FumenDll "tja2fumen.dll"
+}
+if ([string]::IsNullOrWhiteSpace($Tja2FumenDll)) {
     $candidates = @()
-    if (-not [string]::IsNullOrWhiteSpace($env:GAME_ROOT)) { $candidates += $env:GAME_ROOT }
+    if (-not [string]::IsNullOrWhiteSpace($env:TJA2FUMEN_DLL)) { $candidates += $env:TJA2FUMEN_DLL }
+    $candidates += (Join-Path $root "tja2fumen.dll")
+    $candidates += (Join-Path $OutDir "tja2fumen.dll")
+    if (-not [string]::IsNullOrWhiteSpace($env:GAME_ROOT)) {
+        $candidates += (Join-Path $env:GAME_ROOT "tja2fumen.dll")
+        $candidates += (Join-Path $env:GAME_ROOT "BepInEx\plugins\RF.TekaTeka\tja2fumen.dll")
+    }
     $walk = $root
     for ($i = 0; $i -lt 5 -and $null -ne $walk; $i++) {
-        $candidates += $walk
+        $candidates += (Join-Path $walk "tja2fumen.dll")
+        $candidates += (Join-Path $walk "BepInEx\plugins\RF.TekaTeka\tja2fumen.dll")
         $walk = Split-Path -Parent $walk
     }
     foreach ($cand in $candidates) {
-        $probe = Join-Path $cand "BepInEx\plugins\RF.TekaTeka\tja2fumen.dll"
-        if (Test-Path $probe) { $TekaTekaDir = Join-Path $cand "BepInEx\plugins\RF.TekaTeka"; break }
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path $cand -PathType Leaf)) {
+            $Tja2FumenDll = $cand
+            break
+        }
     }
 }
-$tekaDlls = @("tja2fumen.dll", "RF.TekaTeka.dll", "SonicAudioLib.dll")
-if (-not [string]::IsNullOrWhiteSpace($TekaTekaDir) -and ($tekaDlls | ForEach-Object { Test-Path (Join-Path $TekaTekaDir $_) }) -notcontains $false) {
-    $tekaDest = Join-Path $OutDir "BepInEx\plugins\RF.TekaTeka"
-    New-Item -ItemType Directory -Force -Path $tekaDest | Out-Null
-    foreach ($dll in $tekaDlls) { Copy-Item (Join-Path $TekaTekaDir $dll) $tekaDest -Force }
-    Write-Host "  bundled plugin DLLs from: $TekaTekaDir"
+if (-not [string]::IsNullOrWhiteSpace($Tja2FumenDll) -and (Test-Path $Tja2FumenDll -PathType Leaf)) {
+    $destDll = Join-Path $OutDir "tja2fumen.dll"
+    if ([System.IO.Path]::GetFullPath($Tja2FumenDll) -ne [System.IO.Path]::GetFullPath($destDll)) {
+        Copy-Item $Tja2FumenDll $destDll -Force
+    }
+    Write-Host "  bundled tja2fumen.dll from: $Tja2FumenDll"
 } else {
-    Write-Warning "TekaTeka plugin DLLs not found (specify -TekaTekaDir); the release will require a Steam game install with RF.TekaTeka."
+    Write-Warning "tja2fumen.dll not found (specify -Tja2FumenDll); place tja2fumen.dll next to tja-to-switch-gui.exe before running."
 }
 
 Write-Host ""

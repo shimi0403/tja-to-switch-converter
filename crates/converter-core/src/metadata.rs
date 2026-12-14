@@ -30,6 +30,42 @@ pub fn song_id(file_hash: u32) -> String {
     format!("tja{file_hash:08x}")
 }
 
+/// 32-bit MurmurHash2 matching `TekaTeka._3rdParty.MurmurHash2.Hash(byte[])`
+/// (m = 0x5bd1e995, r = 24, seed = 0xc58f1a7a; empty slice returns 0).
+pub fn murmur_hash2(data: &[u8]) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    const R: u32 = 24;
+    const SEED: u32 = 0xc58f_1a7a;
+
+    if data.is_empty() {
+        return 0;
+    }
+    let mut h = SEED ^ (data.len() as u32);
+    let (chunks, rem) = data.as_chunks::<4>();
+    for &chunk in chunks {
+        let mut k = u32::from_le_bytes(chunk);
+        k = k.wrapping_mul(M);
+        k ^= k >> R;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M);
+        h ^= k;
+    }
+    if rem.len() == 3 {
+        h ^= (rem[2] as u32) << 16;
+    }
+    if rem.len() >= 2 {
+        h ^= (rem[1] as u32) << 8;
+    }
+    if !rem.is_empty() {
+        h ^= rem[0] as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
 const TAG_NAMES: [&str; 9] = [
     "font", "color", "size", "b", "i", "u", "s", "mark", "mspace",
 ];
@@ -326,7 +362,24 @@ fn skip_ws(s: &str, require_one: bool) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{genre_no, is_excluded_candidate, strip_rich_tags};
+    use super::{genre_no, is_excluded_candidate, murmur_hash2, song_id, strip_rich_tags};
+
+    #[test]
+    fn murmur_hash2_pinned_vectors() {
+        let vectors = [
+            (&b""[..], 0x0000_0000u32),
+            (b"a", 0x4c6f_6723),
+            (b"ab", 0x2f6c_1130),
+            (b"abc", 0x2a57_c006),
+            (b"abcd", 0x329f_594a),
+            (b"abcde", 0xfcdb_5494),
+            (b"hello world", 0xfa15_23c6),
+        ];
+        for (input, expected) in vectors {
+            assert_eq!(murmur_hash2(input), expected, "mismatch for {input:?}");
+        }
+        assert_eq!(song_id(murmur_hash2(b"hello world")), "tjafa1523c6");
+    }
 
     #[test]
     fn strip_tags_cases() {

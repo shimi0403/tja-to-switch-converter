@@ -1,17 +1,17 @@
-# Bridge (.NET 8 game-DLL wrapper)
+# Bridge (.NET 8 tja2fumen wrapper)
 
-Thin C# console app that wraps the game DLL calls so Rust never needs
-PowerShell. Rust launches it once per conversion run:
+Thin C# console app that wraps `tja2fumen.dll` so Rust never needs
+PowerShell or `RF.TekaTeka.dll` / `SonicAudioLib.dll` / `BepInEx`.
+Rust launches it once per conversion run:
 
 ```
-dotnet <path>/Bridge.dll [--game-root <GAME_ROOT>]
+Bridge.exe [--game-root <ROOT>]
 ```
 
 Published self-contained (single-file) for shipping, so no .NET
-runtime installation is required at run time. Windows only (the
-game plugins it wraps are Windows BepInEx assemblies).
-No game data, charts, audio, or DLLs live in this repo; the bridge
-loads them from the user's game install at run time.
+runtime installation is required at run time. `tja2fumen.dll` already
+bundles `SonicAudioLib`, `NAudio`, `NVorbis`, `VGAudio`, and `Ude` via
+Costura, so `tja2fumen.dll` alone is sufficient.
 
 ## Protocol
 
@@ -28,43 +28,40 @@ paths) are processed with `Parallel.ForEach`; items are returned in
 request order. Optional `max_parallel` per request; default mirrors
 `tja_to_switch.ps1`: clamp(`Environment.ProcessorCount`, 1, 12).
 
-### Game root resolution
+### `tja2fumen.dll` resolution
 
-First non-empty wins: `--game-root` CLI arg, `GAME_ROOT` environment
-variable, per-request `"game_root"` field (honoured only before the
-first binding), then upward discovery (max 4 levels from the bridge
-directory and the working directory) of a folder containing `BepInEx`
-(same heuristic as `tja_to_switch_gui.ps1:65-70`).
+First match wins:
+1. `TJA2FUMEN_DLL` environment variable (exact file path)
+2. Explicit root (`--game-root` CLI arg, `GAME_ROOT` env var, or
+   per-request `"game_root"` field): checks `<root>/tja2fumen.dll`,
+   then `<root>/BepInEx/plugins/RF.TekaTeka/tja2fumen.dll`
+3. Auto-discovery: `tja2fumen.dll` next to `Bridge.exe`, then upward
+   walk (max 4 levels from `AppContext.BaseDirectory` and working
+   directory) checking `<dir>/tja2fumen.dll` and
+   `<dir>/BepInEx/plugins/RF.TekaTeka/tja2fumen.dll`
 
-DLL loading is **lazy**: protocol handling, unknown-op errors, and
-`end` work before any game assembly is touched. The first op that
-needs a game type bulk-loads `BepInEx/core`, then `BepInEx/interop`,
-then `BepInEx/plugins/RF.TekaTeka` (same order as
-`tja_to_switch.ps1:104-122`), then explicitly loads `tja2fumen.dll`,
-`RF.TekaTeka.dll`, and `SonicAudioLib.dll` (with the Costura attach
-shim). When the assemblies are absent, DLL-needing ops return
-`ok:false` with an error naming every missing assembly path; the
-bridge never crashes.
+DLL loading is **lazy**: protocol handling, `compute_hash`,
+unknown-op errors, and `end` work before `tja2fumen.dll` is touched.
+The first op that needs `tja2fumen.dll` loads it and invokes
+`Costura.AssemblyLoader.Attach()`. When missing, ops return `ok:false`
+naming `tja2fumen.dll`; the bridge never crashes.
 
 ### Ops
 
 **pre_scan** — `{"id":1,"op":"pre_scan","paths":["..."]}` →
 `{"id":1,"ok":true,"items":[{"path":"...","file_hash":305441741,"title_ja":"...","title_en":"...", ...}]}`.
-`file_hash` is the raw `uint32` number from `TjaSongInfo.FileHash`
+`file_hash` is the raw `uint32` MurmurHash2 of the `.tja` file bytes
 (Rust formats song IDs as `tja{file_hash:x8}`; see the pinned format
-below). Each item also carries `title_tw/cn/ko`, `subtitle_ja/en/tw/cn/ko`,
-`wave`, `song_delay`, `demo_start`, `stars[5]`, `shinuchi_scores[5]`,
-`branches[5]` — the same fields `TjaQuickMetaReader.PreScanParallel`
-reads (`title_ja` is the default title: stripped `TitleJA`, falling
-back to `Title`; other locales fall back to the default title).
+below). Metadata, stars, branches, `shinuchi_scores`, and `song_delay`
+are parsed directly via `tja2fumen.Parsers.ParseTja` +
+`Converters.ConvertTjaToFumen`.
 A per-file failure yields `{"path":"...","error":"..."}` in place of
 that item. The bridge always scans (no genre exclusion): exclusion
 rules live in Rust (`converter-core`).
 
-**compute_hash** (diagnostic only; song IDs come from `pre_scan`) —
+**compute_hash** (diagnostic only; built-in MurmurHash2 without DLLs) —
 single: `{"id":1,"op":"compute_hash","path":"..."}` →
-`{"id":1,"ok":true,"hash":<uint32>}` using
-`TekaTeka._3rdParty.MurmurHash2.Hash(byte[])`. Batch form:
+`{"id":1,"ok":true,"hash":<uint32>}`. Batch form:
 `"paths":[...]` → `{"items":[{"path":"...","hash":<uint32>}|{"path":"...","error":"..."}]}`.
 
 **patch_acb_cue** — `{"id":1,"op":"patch_acb_cue","acb_path":"...","cue_name":"...","output_path":"..."?}`

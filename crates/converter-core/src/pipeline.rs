@@ -1,13 +1,10 @@
-//! Conversion pipeline: port of the three phases in
-//! `tja_to_switch.ps1` (setup/metadata preparation ~185-516, slot scan
-//! ~518-552, discovery ~554-575, pre-scan/filter ~583-719, bridge
-//! conversion ~721-730 + `ParallelSongConverter.ConvertAll` bundle
-//! layout, slot assignment + metadata edits ~732-891, summary + SD
-//! sync ~893-914). Game-DLL work goes through the .NET bridge
-//! (`BRIDGE_DLL` env var, JSON-line protocol; see
-//! `crates/bridge/README.md`).
+//! Conversion pipeline: converts TJA charts into Switch UnityFS
+//! bundles and places them directly under `romfs/Data/StreamingAssets/Cache/`
+//! (requires `shimix-taiko-patch` v1.2.0+ with `romfs_cache`).
+//! TJA/audio conversion goes through the .NET bridge (`BRIDGE_DLL` env var,
+//! JSON-line protocol; see `crates/bridge/README.md`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -26,7 +23,6 @@ use crate::metadata::{
     genre_no, is_excluded, is_excluded_candidate, normalize_title, song_id, strip_rich_tags,
 };
 use crate::progress::Progress;
-use crate::slots::{allocate_with_initial_used, SlotError};
 
 /// Target game version; selects the standalone base ReadAssets folder
 /// (`switch_base_readassets[_jp7|_us7|_asia62]`) next to the executable.
@@ -79,8 +75,6 @@ pub struct Config {
     pub game_version: GameVersion,
     pub start_unique_id: u32,
     pub max_unique_id: u32,
-    pub start_cache_slot: u32,
-    pub max_slot_mb: u64,
     pub max_parallel: u32,
     pub pack_name: String,
     pub credit_name: String,
@@ -113,8 +107,6 @@ impl Default for Config {
             game_version: GameVersion::Jp62,
             start_unique_id: 0,
             max_unique_id: 9999,
-            start_cache_slot: 1,
-            max_slot_mb: 3800,
             max_parallel: 0,
             pack_name: "shimix".to_owned(),
             credit_name: "shimi".to_owned(),
@@ -157,8 +149,8 @@ pub struct Summary {
     /// summary line. Genre-excluded and failed songs are not counted
     /// here (the old script reports them separately / not at all).
     pub skipped: usize,
-    /// SDCache slots present in the output cache that have a directory.
-    pub slots: Vec<u32>,
+    /// Number of cache files present under `romfs/.../Cache`.
+    pub cache_files: usize,
 }
 
 #[derive(Debug)]
@@ -169,11 +161,9 @@ pub enum PipelineError {
     /// Bridge protocol or response failure.
     Bridge(String),
     InvalidTitleId(String),
-    InvalidStartCacheSlot(u32),
     /// No `musicdata.unity3d` found under any candidate base directory.
     MissingBaseReadAssets(String),
     SourceDirNotFound(PathBuf),
-    Slots(SlotError),
     /// Cooperative cancellation via `Config::cancel`.
     Cancelled,
     /// Malformed metadata bundle/JSON.
@@ -190,14 +180,10 @@ impl fmt::Display for PipelineError {
             PipelineError::InvalidTitleId(t) => {
                 write!(f, "invalid TitleId '{t}': expected 16 hex digits")
             }
-            PipelineError::InvalidStartCacheSlot(s) => {
-                write!(f, "StartCacheSlot must be between 1 and 98 (got {s}).")
-            }
             PipelineError::MissingBaseReadAssets(m) => write!(f, "{m}"),
             PipelineError::SourceDirNotFound(p) => {
                 write!(f, "SourceDir not found or not a directory: {}", p.display())
             }
-            PipelineError::Slots(e) => write!(f, "{e}"),
             PipelineError::Cancelled => write!(f, "conversion cancelled"),
             PipelineError::Metadata(m) => write!(f, "invalid metadata: {m}"),
             PipelineError::Io(e) => write!(f, "I/O error: {e}"),
@@ -209,7 +195,6 @@ impl fmt::Display for PipelineError {
 impl std::error::Error for PipelineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            PipelineError::Slots(e) => Some(e),
             PipelineError::Io(e) => Some(e),
             PipelineError::Bundle(e) => Some(e),
             _ => None,
@@ -226,12 +211,6 @@ impl From<std::io::Error> for PipelineError {
 impl From<unityfs::bundle::BundleError> for PipelineError {
     fn from(e: unityfs::bundle::BundleError) -> Self {
         PipelineError::Bundle(e)
-    }
-}
-
-impl From<SlotError> for PipelineError {
-    fn from(e: SlotError) -> Self {
-        PipelineError::Slots(e)
     }
 }
 
@@ -444,6 +423,17 @@ fn bridge_dll_path() -> Result<PathBuf, PipelineError> {
          .NET bridge to convert songs"
             .to_owned(),
     ))
+}
+
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 /// Launch a bridge path: a `Bridge.exe` apphost runs directly;
@@ -1045,17 +1035,8 @@ fn norm_path_key(p: &Path) -> String {
 }
 
 // ---------------------------------------------------------------------
-// Slot scan
+// RomFS Cache scan
 // ---------------------------------------------------------------------
-
-fn parse_slot_number(name: &str) -> Option<u32> {
-    let lower = name.to_lowercase();
-    let digits = lower.strip_prefix("sdcache.")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
 
 fn is_presong_preview(name: &str) -> bool {
     // `PSONG_TJA*.acb` (case-insensitive on Windows).
@@ -1063,99 +1044,54 @@ fn is_presong_preview(name: &str) -> bool {
     lower.starts_with("psong_tja") && lower.ends_with(".acb")
 }
 
-struct SlotScan {
-    used: BTreeMap<u32, u64>,
-    existing_files: HashMap<String, PathBuf>,
-    current_slot: u32,
-}
-
-fn scan_slots(
-    cache_root: &Path,
+fn scan_romfs_cache(
+    cache_dir: &Path,
     presong_dir: &Path,
     reset: bool,
-    start_slot: u32,
-    max_slot_mb: u64,
-) -> Result<SlotScan, PipelineError> {
+) -> Result<HashSet<String>, PipelineError> {
     if reset {
-        let mut dirs: Vec<PathBuf> = fs::read_dir(cache_root)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            if let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                if let Some(num) = parse_slot_number(&name) {
-                    if num >= start_slot {
-                        fs::remove_dir_all(&dir)?;
+        if let Ok(entries) = fs::read_dir(cache_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    fs::remove_file(&p)?;
+                }
+            }
+        }
+        if let Ok(previews) = fs::read_dir(presong_dir) {
+            for entry in previews.flatten() {
+                let f = entry.path();
+                if f.is_file() {
+                    if let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                        if is_presong_preview(&name) {
+                            fs::remove_file(&f)?;
+                        }
                     }
                 }
             }
         }
-        let mut previews: Vec<PathBuf> = fs::read_dir(presong_dir)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .collect();
-        previews.sort();
-        for f in previews {
-            if let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                if is_presong_preview(&name) {
-                    fs::remove_file(&f)?;
+    }
+
+    let mut existing = HashSet::new();
+    if let Ok(entries) = fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                    existing.insert(name);
                 }
             }
         }
     }
+    Ok(existing)
+}
 
-    let mut used: BTreeMap<u32, u64> = BTreeMap::new();
-    let mut existing_files: HashMap<String, PathBuf> = HashMap::new();
-    let mut dirs: Vec<PathBuf> = fs::read_dir(cache_root)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let Some(num) = parse_slot_number(&name) else {
-            continue;
-        };
-        let mut sum: u64 = 0;
-        let mut files: Vec<PathBuf> = fs::read_dir(&dir)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .collect();
-        files.sort();
-        for f in files {
-            sum = sum.saturating_add(fs::metadata(&f)?.len());
-            if let Some(fname) = f.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                existing_files.insert(fname, f);
-            }
-        }
-        used.insert(num, sum);
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
-
-    let cap = max_slot_mb
-        .checked_mul(1024 * 1024)
-        .ok_or(SlotError::InvalidCap(max_slot_mb))?;
-    let mut current_slot = start_slot;
-    used.entry(current_slot).or_insert(0);
-    while used.get(&current_slot).copied().unwrap_or(0) >= cap {
-        current_slot += 1;
-        if current_slot > 98 {
-            return Err(SlotError::Overflow.into());
-        }
-        used.entry(current_slot).or_insert(0);
-    }
-
-    Ok(SlotScan {
-        used,
-        existing_files,
-        current_slot,
-    })
 }
 
 // ---------------------------------------------------------------------
@@ -1352,6 +1288,7 @@ impl BridgeClient {
             cmd.arg("--game-root").arg(gr);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        hide_console_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| {
             PipelineError::MissingBridge(format!(
                 "failed to launch the .NET bridge (BRIDGE_DLL={}): {e}",
@@ -1741,7 +1678,6 @@ fn build_song_bundle(
 struct ConvertedSong {
     wk_index: usize,
     genre_no: i32,
-    bundle_size: u64,
     tmp_bundle_path: PathBuf,
 }
 
@@ -1776,9 +1712,6 @@ pub fn run(
     // --- validation (tja_to_switch.ps1:44-46; TitleId is new) ---
     if args.title_id.len() != 16 || !args.title_id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(PipelineError::InvalidTitleId(args.title_id.clone()));
-    }
-    if !(1..=98).contains(&args.start_cache_slot) {
-        return Err(PipelineError::InvalidStartCacheSlot(args.start_cache_slot));
     }
     // Bridge availability is checked before any filesystem work so a
     // missing BRIDGE_DLL fails fast with a clear error (smoke test).
@@ -1815,7 +1748,7 @@ pub fn run(
 
     pln!(
         tx,
-        "=== {} Converter (Standalone Parallel Cache Mode / x{max_parallel}) - By {} ===",
+        "=== {} Converter (RomFS Cache Mode / x{max_parallel}) - By {} ===",
         args.pack_name,
         args.credit_name
     );
@@ -1824,14 +1757,8 @@ pub fn run(
     pln!(tx, "Output Root Dir    : {}", output_dir.display());
     pln!(tx, "Title ID           : {}", args.title_id);
     pln!(tx, "Game Version       : {}", args.game_version);
-    pln!(
-        tx,
-        "Cache Slots        : SDCache.{:04}.. (Max {} MB/slot)",
-        args.start_cache_slot,
-        args.max_slot_mb
-    );
 
-    // --- output layout (tja_to_switch.ps1:186-204) ---
+    // --- output layout ---
     let romfs_sa = output_dir
         .join("atmosphere")
         .join("contents")
@@ -1843,8 +1770,9 @@ pub fn run(
         .join("assetbundlestreamingassets")
         .join("readassets");
     let presong_dir = romfs_sa.join("Sound").join("presong");
-    let cache_root = output_dir.join("Cache Data");
-    for dir in [&out_read_assets, &presong_dir, &cache_root] {
+    let cache_dir = romfs_sa.join("Cache");
+    pln!(tx, "Cache Dir          : {}", cache_dir.display());
+    for dir in [&out_read_assets, &presong_dir, &cache_dir] {
         fs::create_dir_all(dir)?;
     }
     copy_unmanaged_bundles(&base_read_assets, &out_read_assets, args.reset)?;
@@ -2212,14 +2140,8 @@ pub fn run(
         }
     }
 
-    // --- slot scan (518-552) ---
-    let mut scan = scan_slots(
-        &cache_root,
-        &presong_dir,
-        args.reset,
-        args.start_cache_slot,
-        args.max_slot_mb,
-    )?;
+    // --- cache scan ---
+    let mut existing_cache_files = scan_romfs_cache(&cache_dir, &presong_dir, args.reset)?;
 
     // --- discovery (554-575) ---
     let tja_files = discover_tja_files(args)?;
@@ -2235,9 +2157,19 @@ pub fn run(
     let mut duplicate_count = 0usize;
     let mut excluded_count = 0usize;
 
-    // --- Phase 1+2 through the bridge (583-730) ---
-    let tmp_work_root = cache_root.join(format!("_work_{}", std::process::id()));
-    let game_root_arg = if game_root.join("BepInEx").is_dir() {
+    // --- Phase 1+2 through the bridge (temp workspace kept outside romfs) ---
+    let tmp_work_root = output_dir.join(format!("_work_{}", std::process::id()));
+    let _tmp_guard = TempDirGuard(tmp_work_root.clone());
+    let tmp_audio_root = tmp_work_root.join("audio");
+    let tmp_bundles_root = tmp_work_root.join("bundles");
+    let game_root_arg = if game_root.join("tja2fumen.dll").is_file()
+        || game_root
+            .join("BepInEx")
+            .join("plugins")
+            .join("RF.TekaTeka")
+            .join("tja2fumen.dll")
+            .is_file()
+    {
         Some(game_root.clone())
     } else {
         None
@@ -2337,7 +2269,7 @@ pub fn run(
                                     || presong_dir
                                         .join(format!("{preview_file_name}.acb"))
                                         .is_file();
-                                if scan.existing_files.contains_key(&exist_bundle) && preview_ok {
+                                if existing_cache_files.contains(&exist_bundle) && preview_ok {
                                     let _ = tx.send(PipelineEvent::Log(format!(
                                         "[Skip] '{base_name}' ({song_id} / uid={exist_uid}) is already converted."
                                     )));
@@ -2472,7 +2404,9 @@ pub fn run(
 
                 // Phase 2: bridge conversion in chunks.
                 if !work_items.is_empty() {
-                    if let Err(e) = fs::create_dir_all(&tmp_work_root) {
+                    if let Err(e) = fs::create_dir_all(&tmp_audio_root) {
+                        phase_error = Some(e.into());
+                    } else if let Err(e) = fs::create_dir_all(&tmp_bundles_root) {
                         phase_error = Some(e.into());
                     }
                 }
@@ -2502,7 +2436,7 @@ pub fn run(
                         .collect();
                     let resp = match client.request(json!({
                         "op": "convert_song",
-                        "work_dir": tmp_work_root.to_string_lossy(),
+                        "work_dir": tmp_audio_root.to_string_lossy(),
                         "max_parallel": max_parallel,
                         "items": items,
                     })) {
@@ -2558,7 +2492,7 @@ pub fn run(
                                 continue;
                             }
                             let genre_no = if genre_no < 0 { 0 } else { genre_no };
-                            let tmp_bundle_path = cache_root
+                            let tmp_bundle_path = tmp_bundles_root
                                 .join(format!("_tmp_{}", work_items[idx].bundle_file_name));
                             let build = {
                                 let wk = &work_items[idx];
@@ -2571,7 +2505,7 @@ pub fn run(
                                 )
                             };
                             match build {
-                                Ok(bundle_size) => {
+                                Ok(_bundle_size) => {
                                     let wk = &work_items[idx];
                                     pln!(
                                         tx,
@@ -2586,7 +2520,6 @@ pub fn run(
                                     converted_songs.push(ConvertedSong {
                                         wk_index: idx,
                                         genre_no,
-                                        bundle_size,
                                         tmp_bundle_path,
                                     });
                                 }
@@ -2623,57 +2556,23 @@ pub fn run(
     if let Some(client) = bridge.take() {
         client.shutdown();
     }
-    let _ = fs::remove_dir_all(&tmp_work_root);
     if let Some(e) = phase_error {
         return Err(e);
     }
 
-    // --- Phase 3: slot assignment + metadata edits (732-887) ---
+    // --- Phase 3: move song bundles directly to RomFS Cache + update metadata ---
     converted_songs.sort_by_key(|cs| work_items[cs.wk_index].unique_id);
     for cs in &converted_songs {
         let wk = &work_items[cs.wk_index];
-        let bundle_size = cs.bundle_size;
-
-        if let Some(old_path) = scan.existing_files.remove(&wk.bundle_file_name) {
-            let old_size = fs::metadata(&old_path).map(|m| m.len()).unwrap_or(0);
-            if let Some(slot) = old_path
-                .parent()
-                .and_then(|d| d.file_name())
-                .and_then(|n| parse_slot_number(&n.to_string_lossy()))
-            {
-                if let Some(used) = scan.used.get_mut(&slot) {
-                    *used = used.saturating_sub(old_size);
-                }
-            }
-            fs::remove_file(&old_path)?;
+        let final_path = cache_dir.join(&wk.bundle_file_name);
+        if final_path.exists() {
+            fs::remove_file(&final_path)?;
         }
-
-        let snapshot: Vec<(u32, u64)> = scan.used.iter().map(|(k, v)| (*k, *v)).collect();
-        let assigned = match allocate_with_initial_used(
-            &[bundle_size],
-            args.max_slot_mb,
-            scan.current_slot,
-            &snapshot,
-        ) {
-            Ok(slots) => slots,
-            Err(e) => {
-                let _ = fs::remove_file(&cs.tmp_bundle_path);
-                return Err(e.into());
-            }
-        };
-        let slot = assigned[0];
-        scan.current_slot = slot;
-
-        let slot_dir = cache_root.join(format!("SDCache.{slot:04}"));
-        fs::create_dir_all(&slot_dir)?;
-        let final_path = slot_dir.join(&wk.bundle_file_name);
         if fs::rename(&cs.tmp_bundle_path, &final_path).is_err() {
             fs::copy(&cs.tmp_bundle_path, &final_path)?;
             let _ = fs::remove_file(&cs.tmp_bundle_path);
         }
-        *scan.used.entry(slot).or_insert(0) += bundle_size;
-        scan.existing_files
-            .insert(wk.bundle_file_name.clone(), final_path);
+        existing_cache_files.insert(wk.bundle_file_name.clone());
 
         let s = wk.stars;
         let sh = wk.shinuchi;
@@ -2909,31 +2808,30 @@ pub fn run(
          Skipped(existing): {skipped_existing}, Skipped(duplicate): {duplicate_count}, \
          Excluded(genre/dojo): {excluded_count}"
     );
+    let mut cache_file_count = 0usize;
+    let mut cache_total_bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(&cache_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                cache_file_count += 1;
+                cache_total_bytes = cache_total_bytes
+                    .saturating_add(fs::metadata(&p).map(|m| m.len()).unwrap_or(0));
+            }
+        }
+    }
     pln!(
         tx,
         "  RomFS  : {}\\atmosphere\\contents\\{}",
         output_dir.display(),
         args.title_id
     );
-    pln!(tx, "  Caches :");
-    let mut summary_slots: Vec<u32> = Vec::new();
-    for (slot_num, bytes) in &scan.used {
-        let s_dir = cache_root.join(format!("SDCache.{slot_num:04}"));
-        if s_dir.is_dir() {
-            let cnt = fs::read_dir(&s_dir)
-                .map(|rd| {
-                    rd.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file()))
-                        .count()
-                })
-                .unwrap_or(0);
-            pln!(
-                tx,
-                "    SDCache.{slot_num:04} : {cnt} file(s), {} MB",
-                fmt_mb(*bytes)
-            );
-            summary_slots.push(*slot_num);
-        }
-    }
+    pln!(
+        tx,
+        "  Cache  : {} ({cache_file_count} file(s), {} MB)",
+        cache_dir.display(),
+        fmt_mb(cache_total_bytes)
+    );
 
     // --- SD sync (907-914) ---
     if let Some(sd_root) = opt_path(&args.sync_to_sd) {
@@ -2962,14 +2860,20 @@ pub fn run(
             "Syncing atmosphere RomFS to Switch SD ({}) via robocopy /MT:16...",
             sd_atmo.display()
         );
-        let status = Command::new("robocopy")
-            .arg(&src_atmo)
+        let mut cmd = Command::new("robocopy");
+        cmd.arg(&src_atmo)
             .arg(&sd_atmo)
-            .args(["/E", "/XO", "/MT:16", "/NFL", "/NDL", "/NJH"])
-            .status()?;
-        let _ = status; // robocopy exit codes 0-7 are success-ish; PowerShell script ignores it.
+            .args(["/E", "/XO", "/MT:16", "/NFL", "/NDL", "/NJH"]);
+        hide_console_window(&mut cmd);
+        let status = cmd.status()?;
+        if status.code().is_none_or(|c| c >= 8) {
+            return Err(PipelineError::Io(std::io::Error::other(format!(
+                "robocopy SD sync failed with exit code {:?}",
+                status.code()
+            ))));
+        }
         let _ = tx.send(PipelineEvent::Log(
-            "SD Sync completed! (Note: Import Cache Data\\SDCache.XXXX via JKSV or DBI MTP Responder.)"
+            "SD Sync completed! (Requires shimix-taiko-patch v1.2.0+ with romfs_cache.)"
                 .to_string(),
         ));
     }
@@ -2977,7 +2881,7 @@ pub fn run(
     Ok(Summary {
         converted: converted_count,
         skipped: skipped_existing + duplicate_count,
-        slots: summary_slots,
+        cache_files: cache_file_count,
     })
 }
 
@@ -3073,15 +2977,6 @@ mod tests {
         assert!(is_presong_preview("psong_tjafoo.ACB"));
         assert!(!is_presong_preview("PSONG_123.acb"));
         assert!(!is_presong_preview("PSONG_TJA1234.txt"));
-    }
-
-    #[test]
-    fn slot_number_parse() {
-        assert_eq!(parse_slot_number("SDCache.0007"), Some(7));
-        assert_eq!(parse_slot_number("sdcache.42"), Some(42));
-        assert_eq!(parse_slot_number("SDCache."), None);
-        assert_eq!(parse_slot_number("SDCache.x1"), None);
-        assert_eq!(parse_slot_number("_work_123"), None);
     }
 
     #[test]

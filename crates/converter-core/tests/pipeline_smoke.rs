@@ -131,17 +131,21 @@ fn missing_bridge_then_empty_run() {
     let summary = run(&args, &tx).expect("empty pipeline run");
     assert_eq!(summary.converted, 0);
     assert_eq!(summary.skipped, 0);
-    assert!(summary.slots.is_empty());
+    assert_eq!(summary.cache_files, 0);
 
-    let readassets = output
+    let sa = output
         .join("atmosphere")
         .join("contents")
         .join("0100BCA0135A0000")
         .join("romfs")
         .join("Data")
-        .join("StreamingAssets")
-        .join("assetbundlestreamingassets")
-        .join("readassets");
+        .join("StreamingAssets");
+    let readassets = sa.join("assetbundlestreamingassets").join("readassets");
+    assert!(sa.join("Cache").is_dir(), "missing romfs Cache directory");
+    assert!(
+        !output.join("Cache Data").exists(),
+        "legacy Cache Data directory should not be created"
+    );
     for f in [
         "musicdata.unity3d",
         "songdata.unity3d",

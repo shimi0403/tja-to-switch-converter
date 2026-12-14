@@ -4,11 +4,11 @@
 //! The dictionaries are fully split: Japanese screens show only
 //! Japanese and English screens only English (no bilingual labels).
 //!
-//! The eight log-only keys (`LogLoaded`, `LogUnconv`, `LogDoneOk`,
-//! `LogDoneCode`, `LogStopped`, `WarnTjaNotFound`, `WarnNoHash`,
-//! `WarnMusicFail`) exist only in the English map, exactly as in the
-//! PowerShell dictionaries: logs are read through [`log_tr`], which
-//! reads only English, so Japanese log entries would never be shown.
+//! The seven log-only keys (`LogLoaded`, `LogUnconv`, `LogDoneOk`,
+//! `LogDoneCode`, `LogStopped`, `WarnTjaNotFound`, `WarnMusicFail`)
+//! exist only in the English map, exactly as in the PowerShell
+//! dictionaries: logs are read through [`log_tr`], which reads only
+//! English, so Japanese log entries would never be shown.
 //!
 //! Placeholders keep the PowerShell `-f` form (`{0}`, `{1}`); callers
 //! substitute with `str::replace`.
@@ -50,19 +50,18 @@ const JA_ENTRIES: &[(&str, &str)] = &[
     ("ColTitle", "曲名"),
     ("ColGenre", "ジャンル / 親フォルダ"),
     ("ColPath", "ファイルパス"),
-    ("GrpOpts", "変換オプション (独立キャッシュ方式 / 4ギガバイト自動分割)"),
+    ("GrpOpts", "変換オプション (直接キャッシュ配置)"),
     ("LblTid", "タイトルID:"),
+    ("LblVer", "バージョン:"),
     ("SkipPreview", "プレビュー音源を省略 (高速)"),
     ("Force", "強制再変換"),
     ("Reset", "出力データベースを初期化"),
-    ("LblStartSlot", "開始スロット:"),
-    ("LblMaxSlotMB", "スロット上限:"),
     ("LblStartUid", "開始ID:"),
     ("LblMaxUid", "上限ID:"),
     ("LblParallel", "並列数:"),
     ("SkipDuplicates", "重複曲をスキップ (既存/同名)"),
     ("ExcludeNonStd", "道場・タワー・ジャンル不明を除外"),
-    ("Note", "※ 独立モード: 本編曲と選択した譜面のみ出力し、3,800メガバイトごとにキャッシュファイルへ自動分割します。"),
+    ("Note", "※ 本編曲と選択した譜面をゲームデータ内のキャッシュへ直接出力します（専用パッチ導入前提）。"),
     ("BtnRun", "変換を実行"),
     ("BtnStop", "中止"),
     ("BtnOpenOut", "出力フォルダを開く"),
@@ -112,19 +111,18 @@ const EN_ENTRIES: &[(&str, &str)] = &[
     ("ColTitle", "Song Title"),
     ("ColGenre", "Genre / Folder"),
     ("ColPath", "File Path"),
-    ("GrpOpts", "Conversion Options (Standalone Cache / Auto 4GB Split)"),
+    ("GrpOpts", "Conversion Options (Direct RomFS Cache)"),
     ("LblTid", "Title ID:"),
+    ("LblVer", "Version:"),
     ("SkipPreview", "Skip Preview Audio (Fast)"),
     ("Force", "Force Rebuild"),
     ("Reset", "Reset Output DB"),
-    ("LblStartSlot", "Start Slot:"),
-    ("LblMaxSlotMB", "Max Slot (MB):"),
     ("LblStartUid", "Start ID:"),
     ("LblMaxUid", "Max ID:"),
     ("LblParallel", "Threads:"),
     ("SkipDuplicates", "Skip Duplicate Titles"),
     ("ExcludeNonStd", "Exclude Dojo / Tower / Unknown"),
-    ("Note", "* Standalone mode: exports base game + selected TJAs, splitting into cache files every 3,800 MB."),
+    ("Note", "* Exports base game + selected TJAs directly to romfs/.../Cache (requires shimix-taiko-patch v1.2.0+)."),
     ("BtnRun", "Convert"),
     ("BtnStop", "Stop"),
     ("BtnOpenOut", "Open Output"),
@@ -139,7 +137,7 @@ const EN_ENTRIES: &[(&str, &str)] = &[
     ("ConfirmTitle", "Confirm"),
     ("InfoTitle", "Info"),
     ("NoOutDir", "Output folder does not exist yet: {0}"),
-    ("NoCacheDir", "Cache Data folder does not exist yet: {0}"),
+    ("NoCacheDir", "Cache folder does not exist yet: {0}"),
     ("LogLoaded", "[INFO] Loaded {0} .tja file(s)."),
     ("LogUnconv", "[INFO] Selected {0} unconverted song(s). (Duplicate titles will be skipped during conversion.)"),
     ("LogDoneOk", "=== Conversion completed successfully ==="),
@@ -160,7 +158,6 @@ const EN_ENTRIES: &[(&str, &str)] = &[
     ("BrowseOutput", "Select output folder"),
     ("BrowseSD", "Select Switch SD card root (e.g. E:\\)"),
     ("WarnTjaNotFound", "[WARN] TJA folder not found: {0}"),
-    ("WarnNoHash", "[WARN] MurmurHash2 unavailable; skipping unconverted detection."),
     ("WarnMusicFail", "[WARN] Failed to load musicdata.unity3d: {0}"),
 ];
 
@@ -217,14 +214,13 @@ mod tests {
     use super::*;
 
     /// Log-only keys exist only in the English map (see module docs).
-    const LOG_ONLY_KEYS: [&str; 8] = [
+    const LOG_ONLY_KEYS: [&str; 7] = [
         "LogLoaded",
         "LogUnconv",
         "LogDoneOk",
         "LogDoneCode",
         "LogStopped",
         "WarnTjaNotFound",
-        "WarnNoHash",
         "WarnMusicFail",
     ];
 

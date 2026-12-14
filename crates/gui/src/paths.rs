@@ -90,9 +90,8 @@ fn ancestors_incl(start: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Find the game root by walking up from each start directory
-/// (in order) looking for `BepInEx\plugins\RF.TekaTeka\RF.TekaTeka.dll`
-/// — the plugin the PS GUI auto-loads (`tja_to_switch_gui.ps1:90-107`).
+/// Find the root containing `tja2fumen.dll` (either directly or
+/// under `BepInEx\plugins\RF.TekaTeka\tja2fumen.dll`).
 /// `is_file` is injected so tests can fake the filesystem.
 pub fn find_game_root_with<F: Fn(&Path) -> bool>(starts: &[&Path], is_file: &F) -> Option<PathBuf> {
     for start in starts {
@@ -100,8 +99,9 @@ pub fn find_game_root_with<F: Fn(&Path) -> bool>(starts: &[&Path], is_file: &F) 
             continue;
         }
         for ancestor in ancestors_incl(start) {
-            let plugin = ancestor.join("BepInEx/plugins/RF.TekaTeka/RF.TekaTeka.dll");
-            if is_file(&plugin) {
+            if is_file(&ancestor.join("tja2fumen.dll"))
+                || is_file(&ancestor.join("BepInEx/plugins/RF.TekaTeka/tja2fumen.dll"))
+            {
                 return Some(ancestor);
             }
         }
@@ -367,7 +367,7 @@ mod tests {
         let game = PathBuf::from("game");
         let source = game.join("TekaSongs/TJAsongs/pop/song");
         let cwd = PathBuf::from("elsewhere");
-        let plugin_dll = game.join("BepInEx/plugins/RF.TekaTeka/RF.TekaTeka.dll");
+        let plugin_dll = game.join("BepInEx/plugins/RF.TekaTeka/tja2fumen.dll");
         let env_dll = PathBuf::from("env/Bridge.dll");
         let exe_sibling = exe_dir.join("Bridge.dll");
         let exe_sibling_exe = exe_dir.join("Bridge.exe");

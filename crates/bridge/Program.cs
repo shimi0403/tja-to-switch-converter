@@ -1,17 +1,18 @@
-// .NET 8 bridge: thin JSON-line wrapper around the game DLLs.
+// .NET 8 bridge: thin JSON-line wrapper around tja2fumen.dll.
 //
 // DLL loading is lazy. Protocol handling, unknown-op errors, and `end`
-// work before any game assembly is touched, so the bridge (and its
-// --self-test) runs on a machine without the game installed. The first
-// op that needs a game type triggers the bulk load below, in the same
-// order as tja_to_switch.ps1:104-122 (BepInEx/core, BepInEx/interop,
-// BepInEx/plugins/RF.TekaTeka), followed by explicit LoadFrom of
-// tja2fumen.dll, RF.TekaTeka.dll, and SonicAudioLib.dll.
+// work before any assembly is touched, so the bridge (and its
+// --self-test) runs without tja2fumen.dll. The first op that needs
+// tja2fumen loads only tja2fumen.dll and attaches its Costura-embedded
+// dependencies (SonicAudioLib, NAudio, NVorbis, VGAudio, Ude).
 //
-// Game root resolution order (first non-empty wins):
-//   --game-root CLI arg, GAME_ROOT env var, per-request "game_root"
-//   field (honoured only before binding), upward discovery of a
-//   directory containing BepInEx (tja_to_switch_gui.ps1:65-70 heuristic).
+// tja2fumen.dll resolution order (first match wins):
+//   1. TJA2FUMEN_DLL env var (exact file path)
+//   2. Explicit root (--game-root, GAME_ROOT env, per-request game_root):
+//      <root>/tja2fumen.dll, then <root>/BepInEx/plugins/RF.TekaTeka/tja2fumen.dll
+//   3. Auto-discovery: <AppBase>/tja2fumen.dll, then upward walk (max 4 levels
+//      from AppBase and cwd) checking <dir>/tja2fumen.dll and
+//      <dir>/BepInEx/plugins/RF.TekaTeka/tja2fumen.dll.
 using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
@@ -26,11 +27,56 @@ public sealed class BridgeBindException : Exception
     public BridgeBindException(string message) : base(message) { }
 }
 
-// Faithful copy of TaikoSwitch.ConverterReflectContext from
-// UnityFsHelper.cs (line ~930): reflection handles into tja2fumen.dll,
-// RF.TekaTeka.dll (TjaAcbConvert), and SonicAudioLib.dll (CriTable).
+public static class MurmurHash2
+{
+    private const uint M = 0x5bd1e995u;
+    private const int R = 24;
+    private const uint DefaultSeed = 0xc58f1a7au;
+
+    public static uint Hash(byte[] data, uint seed = DefaultSeed)
+    {
+        if (data == null || data.Length == 0) return 0;
+        int len = data.Length;
+        uint h = seed ^ (uint)len;
+        int idx = 0;
+        int rem = len;
+        while (rem >= 4)
+        {
+            uint k = BitConverter.ToUInt32(data, idx);
+            k *= M;
+            k ^= k >> R;
+            k *= M;
+            h *= M;
+            h ^= k;
+            idx += 4;
+            rem -= 4;
+        }
+        switch (rem)
+        {
+            case 3:
+                h ^= (uint)data[idx + 2] << 16;
+                goto case 2;
+            case 2:
+                h ^= (uint)data[idx + 1] << 8;
+                goto case 1;
+            case 1:
+                h ^= data[idx];
+                h *= M;
+                break;
+        }
+        h ^= h >> 13;
+        h *= M;
+        h ^= h >> 15;
+        return h;
+    }
+}
+
+// Reflection handles into tja2fumen.dll and its Costura-embedded
+// SonicAudioLib.dll (CriTable / TJAConvert / Parsers / Converters / Writer).
 public sealed class ConverterReflectContext
 {
+    private static readonly string[] DefaultCourseNames = { "Easy", "Normal", "Hard", "Oni", "Ura" };
+
     public MethodInfo ParseTja { get; private set; }
     public MethodInfo ConvertTjaToFumen { get; private set; }
     public MethodInfo FixDkNoteTypesCourse { get; private set; }
@@ -38,6 +84,7 @@ public sealed class ConverterReflectContext
     public MethodInfo GenerateCsv { get; private set; }
     public Type FumenCourseType { get; private set; }
     public byte[] TemplateAcbData { get; private set; }
+    public string[] CourseNames { get; private set; }
     public MethodInfo OggToHca { get; private set; }
     public MethodInfo WavToHca { get; private set; }
     public MethodInfo Mp3ToHca { get; private set; }
@@ -52,7 +99,7 @@ public sealed class ConverterReflectContext
     public PropertyInfo CriTableWriterSettingsProp { get; private set; }
     public object Adx2Settings { get; private set; }
 
-    public static ConverterReflectContext Initialize(Assembly tja2fumenAsm, Assembly tekaAsm, Assembly sonicAsm)
+    public static ConverterReflectContext Initialize(Assembly tja2fumenAsm)
     {
         const BindingFlags anyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         var ctx = new ConverterReflectContext();
@@ -78,21 +125,25 @@ public sealed class ConverterReflectContext
             ? (byte[])tmplProp.GetValue(null, null)
             : (byte[])filesType.GetField("TemplateACBData", anyStatic).GetValue(null);
 
-        var acbType = tekaAsm.GetType("TekaTeka.Utils.TjaAcbConvert");
+        var constType = tja2fumenAsm.GetType("tja2fumen.Constants");
+        var cnField = constType?.GetField("COURSE_NAMES", anyStatic);
+        ctx.CourseNames = (cnField?.GetValue(null) as IEnumerable<string>)?.ToArray() ?? DefaultCourseNames;
+
+        var acbType = tja2fumenAsm.GetType("tja2fumen.TJAConvert");
         ctx.OggToHca = acbType.GetMethod("OggToHca", anyStatic);
         ctx.WavToHca = acbType.GetMethod("WavToHca", anyStatic);
         ctx.Mp3ToHca = acbType.GetMethod("Mp3ToHca", anyStatic);
         ctx.PackAcb = acbType.GetMethod("Pack", anyStatic);
         ctx.BuildCueName = acbType.GetMethod("BuildCueNameTable", anyStatic);
 
-        ctx.CriTableType = sonicAsm.GetType("SonicAudioLib.CriMw.CriTable");
+        ctx.CriTableType = Type.GetType("SonicAudioLib.CriMw.CriTable, SonicAudioLib", throwOnError: true);
         ctx.CriTableLoad = ctx.CriTableType.GetMethod("Load", new[] { typeof(string) });
         ctx.CriTableSave = ctx.CriTableType.GetMethod("Save", Type.EmptyTypes);
         ctx.CriTableRowsProp = ctx.CriTableType.GetProperty("Rows");
         ctx.RowsGetItem = ctx.CriTableRowsProp.PropertyType.GetMethod("get_Item", new[] { typeof(int) });
         ctx.RowSetItem = ctx.RowsGetItem.ReturnType.GetMethod("set_Item", new[] { typeof(string), typeof(object) });
         ctx.CriTableWriterSettingsProp = ctx.CriTableType.GetProperty("WriterSettings");
-        var wsType = sonicAsm.GetType("SonicAudioLib.CriMw.CriTableWriterSettings");
+        var wsType = Type.GetType("SonicAudioLib.CriMw.CriTableWriterSettings, SonicAudioLib", throwOnError: true);
         var adxProp = wsType.GetProperty("Adx2Settings", anyStatic);
         ctx.Adx2Settings = adxProp != null
             ? adxProp.GetValue(null, null)
@@ -102,8 +153,8 @@ public sealed class ConverterReflectContext
     }
 }
 
-// Lazy binder for the game assemblies. Nothing here runs until an op
-// actually needs a game type, and every failure is a BridgeBindException
+// Lazy binder for tja2fumen.dll. Nothing here runs until an op
+// actually needs tja2fumen, and every failure is a BridgeBindException
 // naming the missing assembly/path (the protocol layer turns it into
 // {"ok":false,"error":"..."}; the bridge never crashes).
 public sealed class GameBinder
@@ -113,15 +164,9 @@ public sealed class GameBinder
     private readonly object _lock = new object();
     private readonly string _cliRoot;
     private string _requestRoot;
-    private bool _bound;
-    private MethodInfo _fromFile;
-    private MethodInfo _murmurHash;
     private ConverterReflectContext _converter;
     private Assembly _tja2fumenAsm;
-    private Assembly _tekaAsm;
-    private Assembly _sonicAsm;
-    private string _pluginDir;
-    private string _tekaPath;
+    private string _tja2fumenPath;
 
     public GameBinder(string cliRoot) => _cliRoot = cliRoot;
 
@@ -129,25 +174,8 @@ public sealed class GameBinder
     {
         lock (_lock)
         {
-            if (!_bound && !string.IsNullOrWhiteSpace(root))
+            if (_converter == null && !string.IsNullOrWhiteSpace(root))
                 _requestRoot = root;
-        }
-    }
-
-    public MethodInfo FromFileMethod
-    {
-        get { EnsureBound(); return _fromFile; }
-    }
-
-    public MethodInfo MurmurHashMethod
-    {
-        get
-        {
-            EnsureBound();
-            if (_murmurHash == null)
-                throw new BridgeBindException(
-                    "missing method TekaTeka._3rdParty.MurmurHash2.Hash(byte[]) in " + _tekaPath);
-            return _murmurHash;
         }
     }
 
@@ -156,87 +184,86 @@ public sealed class GameBinder
         get { EnsureConverter(); return _converter; }
     }
 
-    // Upward discovery, mirroring tja_to_switch_gui.ps1:65-70: from the
-    // start directory walk up at most 4 levels looking for a directory
-    // that contains BepInEx. Returns null when nothing is found.
-    public static string DiscoverGameRoot()
+    private static string FindTja2FumenInRoot(string root)
     {
+        if (string.IsNullOrEmpty(root)) return null;
+        string direct = Path.Combine(root, "tja2fumen.dll");
+        if (File.Exists(direct)) return direct;
+        string plugin = Path.Combine(root, "BepInEx", "plugins", "RF.TekaTeka", "tja2fumen.dll");
+        if (File.Exists(plugin)) return plugin;
+        return null;
+    }
+
+    public static string DiscoverTja2FumenPath()
+    {
+        string exeDirect = Path.Combine(AppContext.BaseDirectory, "tja2fumen.dll");
+        if (File.Exists(exeDirect)) return exeDirect;
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
             var dir = start;
             for (int up = 0; up < 4 && !string.IsNullOrEmpty(dir); up++)
             {
-                if (Directory.Exists(Path.Combine(dir, "BepInEx")))
-                    return dir;
+                string found = FindTja2FumenInRoot(dir);
+                if (found != null) return found;
                 dir = Path.GetDirectoryName(dir);
             }
         }
         return null;
     }
 
-    private string ResolveRoot()
+    private string ResolveExplicitRoot()
     {
         if (!string.IsNullOrWhiteSpace(_cliRoot)) return _cliRoot;
         var env = Environment.GetEnvironmentVariable("GAME_ROOT");
         if (!string.IsNullOrWhiteSpace(env)) return env;
         if (!string.IsNullOrWhiteSpace(_requestRoot)) return _requestRoot;
-        return DiscoverGameRoot();
+        return null;
     }
 
-    private void EnsureBound()
+    private string ResolveTja2FumenPath()
+    {
+        var envDll = Environment.GetEnvironmentVariable("TJA2FUMEN_DLL");
+        if (!string.IsNullOrWhiteSpace(envDll))
+        {
+            if (!File.Exists(envDll))
+                throw new BridgeBindException("missing assembly: " + envDll + " (from TJA2FUMEN_DLL)");
+            return envDll;
+        }
+        var explicitRoot = ResolveExplicitRoot();
+        if (explicitRoot != null)
+        {
+            string found = FindTja2FumenInRoot(explicitRoot);
+            if (found != null) return found;
+            throw new BridgeBindException(
+                "missing assembly: tja2fumen.dll (searched under '" + explicitRoot + "')");
+        }
+        string discovered = DiscoverTja2FumenPath();
+        if (discovered == null)
+            throw new BridgeBindException(
+                "missing assembly: tja2fumen.dll (place tja2fumen.dll next to Bridge.exe, " +
+                "pass --game-root <path>, or set TJA2FUMEN_DLL / GAME_ROOT)");
+        return discovered;
+    }
+
+    private void EnsureConverter()
     {
         lock (_lock)
         {
-            if (_bound) return;
+            if (_converter != null) return;
 
             try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
 
-            var root = ResolveRoot();
-            if (root == null)
-                throw new BridgeBindException(
-                    "missing game assembly: RF.TekaTeka.dll (no GAME_ROOT configured " +
-                    "and no BepInEx directory found upward from " + AppContext.BaseDirectory +
-                    "; pass --game-root <path> or set GAME_ROOT)");
-
-            // Bulk load, same order as tja_to_switch.ps1:104-110. Per-file
-            // failures are swallowed, exactly like the script's catch {}.
-            var bepCore = Path.Combine(root, "BepInEx", "core");
-            var interopDir = Path.Combine(root, "BepInEx", "interop");
-            _pluginDir = Path.Combine(root, "BepInEx", "plugins", "RF.TekaTeka");
-            foreach (var d in new[] { bepCore, interopDir, _pluginDir })
+            _tja2fumenPath = ResolveTja2FumenPath();
+            try
             {
-                if (!Directory.Exists(d)) continue;
-                foreach (var dll in Directory.GetFiles(d, "*.dll"))
-                {
-                    try { Assembly.LoadFrom(dll); } catch { }
-                }
+                _tja2fumenAsm = Assembly.LoadFrom(_tja2fumenPath);
+            }
+            catch (Exception ex)
+            {
+                throw new BridgeBindException(
+                    "failed to load assembly: " + _tja2fumenPath + ": " + Unwrap(ex).Message);
             }
 
-            string tja2fumenPath = Path.Combine(_pluginDir, "tja2fumen.dll");
-            _tekaPath = Path.Combine(_pluginDir, "RF.TekaTeka.dll");
-            string sonicPath = Path.Combine(_pluginDir, "SonicAudioLib.dll");
-            var missing = new[] { tja2fumenPath, _tekaPath, sonicPath }
-                .Where(p => !File.Exists(p)).ToList();
-            if (missing.Count > 0)
-                throw new BridgeBindException(
-                    "missing game assembly: " + string.Join(", ", missing) +
-                    " (GAME_ROOT='" + root + "')");
-
-            Assembly LoadNamed(string path)
-            {
-                try { return Assembly.LoadFrom(path); }
-                catch (Exception ex)
-                {
-                    throw new BridgeBindException(
-                        "failed to load game assembly: " + path + ": " + Unwrap(ex).Message);
-                }
-            }
-
-            _tja2fumenAsm = LoadNamed(tja2fumenPath);
-            _tekaAsm = LoadNamed(_tekaPath);
-            _sonicAsm = LoadNamed(sonicPath);
-
-            // Costura attach shim, mirroring tja_to_switch.ps1:115-118.
             try
             {
                 var costura = _tja2fumenAsm.GetType("Costura.AssemblyLoader");
@@ -246,49 +273,18 @@ public sealed class GameBinder
             }
             catch { }
 
-            const BindingFlags pubStatic = BindingFlags.Public | BindingFlags.Static;
-            var infoType = _tekaAsm.GetType("TekaTeka.Utils.TjaSongInfo");
-            if (infoType == null)
-                throw new BridgeBindException(
-                    "missing type TekaTeka.Utils.TjaSongInfo in " + _tekaPath);
-            _fromFile = infoType.GetMethod("FromFile", pubStatic);
-            if (_fromFile == null)
-                throw new BridgeBindException(
-                    "missing method TekaTeka.Utils.TjaSongInfo.FromFile in " + _tekaPath);
-
-            // MurmurHash2 is optional (diagnostic compute_hash only);
-            // tja_to_switch_gui.ps1:104-107 binds it the same way.
             try
             {
-                var mhType = _tekaAsm.GetType("TekaTeka._3rdParty.MurmurHash2");
-                _murmurHash = mhType?.GetMethod("Hash", pubStatic, null, new[] { typeof(byte[]) }, null);
-            }
-            catch { _murmurHash = null; }
-
-            _bound = true;
-        }
-    }
-
-    private void EnsureConverter()
-    {
-        lock (_lock)
-        {
-            if (_converter != null) return;
-            EnsureBound();
-            try
-            {
-                _converter = ConverterReflectContext.Initialize(_tja2fumenAsm, _tekaAsm, _sonicAsm);
+                _converter = ConverterReflectContext.Initialize(_tja2fumenAsm);
             }
             catch (Exception ex)
             {
                 throw new BridgeBindException(
-                    "failed to bind converter methods in tja2fumen.dll / RF.TekaTeka.dll / " +
-                    "SonicAudioLib.dll under '" + _pluginDir + "': " + Unwrap(ex).Message);
+                    "failed to bind converter methods in " + _tja2fumenPath + ": " + Unwrap(ex).Message);
             }
             if (_converter.ParseTja == null || _converter.CriTableType == null || _converter.TemplateAcbData == null)
                 throw new BridgeBindException(
-                    "failed to bind converter methods in tja2fumen.dll / RF.TekaTeka.dll / " +
-                    "SonicAudioLib.dll under '" + _pluginDir + "': missing member (see UnityFsHelper.cs ConverterReflectContext)");
+                    "failed to bind converter methods in " + _tja2fumenPath + ": missing member");
         }
     }
 
@@ -377,9 +373,9 @@ public static class Program
             else if (args[i] == "--help" || args[i] == "-h")
             {
                 Console.Error.WriteLine(
-                    "usage: dotnet Bridge.dll [--game-root <GAME_ROOT>] [--self-test]\n" +
-                    "Speaks newline-delimited JSON on stdin/stdout. GAME_ROOT may also come\n" +
-                    "from the GAME_ROOT environment variable or upward BepInEx discovery.");
+                    "usage: Bridge.exe [--game-root <ROOT>] [--self-test]\n" +
+                    "Speaks newline-delimited JSON on stdin/stdout. tja2fumen.dll may also\n" +
+                    "come from TJA2FUMEN_DLL, GAME_ROOT, or next to Bridge.exe.");
                 return 0;
             }
         }
@@ -413,6 +409,7 @@ public static class SelfTest
         "TITLE:Bridge Self Test\n" +
         "TITLEEN:Bridge Self Test EN\n" +
         "SUBTITLE:-- self test\n" +
+        "BPM:120\n" +
         "WAVE:bridge.wav\n" +
         "SONGDELAY:0\n" +
         "DEMOSTART:0\n" +
@@ -441,19 +438,47 @@ public static class SelfTest
             Directory.CreateDirectory(emptyGameRoot);
             File.WriteAllText(tjaPath, SyntheticTja, new UTF8Encoding(false));
 
-            string discovered = GameBinder.DiscoverGameRoot();
-            string pluginDir = discovered != null
-                ? Path.Combine(discovered, "BepInEx", "plugins", "RF.TekaTeka") : null;
-            bool dllsPresent = pluginDir != null
-                && File.Exists(Path.Combine(pluginDir, "RF.TekaTeka.dll"))
-                && File.Exists(Path.Combine(pluginDir, "tja2fumen.dll"))
-                && File.Exists(Path.Combine(pluginDir, "SonicAudioLib.dll"));
-            string childGameRoot = dllsPresent ? discovered : emptyGameRoot;
+            string discoveredDll = GameBinder.DiscoverTja2FumenPath();
+            bool dllsPresent = discoveredDll != null;
+            string childGameRoot = dllsPresent ? Path.GetDirectoryName(discoveredDll) : emptyGameRoot;
 
+            // Pinned MurmurHash2 vectors (in-process, matches TekaTeka._3rdParty.MurmurHash2).
+            try
+            {
+                var vectors = new (string Input, uint Expected)[]
+                {
+                    ("", 0x00000000u),
+                    ("a", 0x4c6f6723u),
+                    ("ab", 0x2f6c1130u),
+                    ("abc", 0x2a57c006u),
+                    ("abcd", 0x329f594au),
+                    ("abcde", 0xfcdb5494u),
+                    ("hello world", 0xfa1523c6u),
+                };
+                bool allMatch = true;
+                string mismatch = "";
+                foreach (var (inp, exp) in vectors)
+                {
+                    uint got = MurmurHash2.Hash(Encoding.UTF8.GetBytes(inp));
+                    if (got != exp)
+                    {
+                        allMatch = false;
+                        mismatch = $"'{inp}': got 0x{got:x8}, expected 0x{exp:x8}";
+                        break;
+                    }
+                }
+                Check("MurmurHash2 matches all 7 pinned vectors", allMatch,
+                    allMatch ? "all 7 vectors matched" : mismatch);
+            }
+            catch (Exception ex) { Check("MurmurHash2 matches all 7 pinned vectors", false, ex.Message); }
+
+            string procPath = Environment.ProcessPath;
+            bool isDotnetHost = procPath != null &&
+                Path.GetFileNameWithoutExtension(procPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
             var psi = new ProcessStartInfo
             {
-                FileName = "dotnet",
-                Arguments = "\"" + Assembly.GetExecutingAssembly().Location + "\"",
+                FileName = isDotnetHost ? procPath : (procPath ?? "dotnet"),
+                Arguments = isDotnetHost ? "\"" + Path.Combine(AppContext.BaseDirectory, "Bridge.dll") + "\"" : "",
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -463,6 +488,7 @@ public static class SelfTest
                 StandardOutputEncoding = new UTF8Encoding(false),
             };
             psi.Environment["GAME_ROOT"] = childGameRoot;
+            psi.Environment.Remove("TJA2FUMEN_DLL");
             child = Process.Start(psi);
             child.BeginErrorReadLine();
 
@@ -528,57 +554,57 @@ public static class SelfTest
                 else
                 {
                     bool ok = r.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean()
-                        && J(r, "error").Contains("RF.TekaTeka.dll", StringComparison.Ordinal);
+                        && J(r, "error").Contains("tja2fumen.dll", StringComparison.Ordinal);
                     Check("pre_scan returns file_hash for synthetic TJA", ok,
-                        "no game DLLs reachable (GAME_ROOT=" + childGameRoot +
+                        "no tja2fumen.dll reachable (GAME_ROOT=" + childGameRoot +
                         "); asserting missing-DLL error path. response: " + r);
                 }
             }
             catch (Exception ex) { Check("pre_scan returns file_hash for synthetic TJA", false, ex.Message); }
 
-            // Assertion 3: empty plugin dir -> errors naming the missing DLL.
-            var dllOps = new (string Name, string Req)[]
+            // Assertion 3: compute_hash succeeds without DLLs; other ops name missing tja2fumen.dll.
+            var dllOps = new (string Name, string Req, bool Pure)[]
             {
-                ("compute_hash", "{\"id\":10,\"op\":\"compute_hash\",\"path\":" + JsonSerializer.Serialize(tjaPath) + "}"),
+                ("compute_hash", "{\"id\":10,\"op\":\"compute_hash\",\"path\":" + JsonSerializer.Serialize(tjaPath) + "}", true),
                 ("convert_audio", "{\"id\":11,\"op\":\"convert_audio\",\"wave_path\":" +
                     JsonSerializer.Serialize(Path.Combine(tmpRoot, "x.wav")) +
-                    ",\"cue_name\":\"SONG_X\",\"work_dir\":" + JsonSerializer.Serialize(tmpRoot) + "}"),
+                    ",\"cue_name\":\"SONG_X\",\"work_dir\":" + JsonSerializer.Serialize(tmpRoot) + "}", false),
                 ("patch_acb_cue", "{\"id\":12,\"op\":\"patch_acb_cue\",\"acb_path\":" +
-                    JsonSerializer.Serialize(Path.Combine(tmpRoot, "x.acb")) + ",\"cue_name\":\"SONG_X\"}"),
+                    JsonSerializer.Serialize(Path.Combine(tmpRoot, "x.acb")) + ",\"cue_name\":\"SONG_X\"}", false),
                 ("convert_song", "{\"id\":13,\"op\":\"convert_song\",\"items\":[{\"tja_path\":" +
                     JsonSerializer.Serialize(tjaPath) + ",\"wave_path\":" +
                     JsonSerializer.Serialize(Path.Combine(tmpRoot, "x.wav")) +
-                    ",\"song_id\":\"tjatest\",\"song_file_name\":\"SONG_TJATEST\"}]}"),
+                    ",\"song_id\":\"tjatest\",\"song_file_name\":\"SONG_TJATEST\"}]}", false),
             };
-            foreach (var (opName, req) in dllOps)
+            foreach (var (opName, req, isPure) in dllOps)
             {
                 try
                 {
                     var r = Parse(Send(req));
                     bool ok;
                     string detail;
-                    if (dllsPresent)
+                    if (isPure)
                     {
-                        // With real DLLs these dummy inputs may legitimately
-                        // succeed or fail per-file; only require a sane
-                        // response (and a numeric hash for compute_hash).
-                        ok = r.TryGetProperty("ok", out var okEl)
-                            && (!okEl.GetBoolean()
-                                || opName != "compute_hash"
-                                || (r.TryGetProperty("hash", out var h) && h.ValueKind == JsonValueKind.Number));
-                        detail = "DLLs bound; response shape checked. response: " + r;
+                        ok = r.TryGetProperty("ok", out var okEl) && okEl.GetBoolean()
+                            && r.TryGetProperty("hash", out var h) && h.ValueKind == JsonValueKind.Number;
+                        detail = "pure hash checked. response: " + r;
+                    }
+                    else if (dllsPresent)
+                    {
+                        ok = r.TryGetProperty("ok", out _);
+                        detail = "tja2fumen bound; response shape checked. response: " + r;
                     }
                     else
                     {
                         ok = r.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean()
-                            && J(r, "error").Contains("RF.TekaTeka.dll", StringComparison.Ordinal);
+                            && J(r, "error").Contains("tja2fumen.dll", StringComparison.Ordinal);
                         detail = "response: " + r;
                     }
-                    Check("empty plugin dir: " + opName + " names missing DLL", ok, detail);
+                    Check("missing tja2fumen: " + opName, ok, detail);
                 }
                 catch (Exception ex)
                 {
-                    Check("empty plugin dir: " + opName + " names missing DLL", false, ex.Message);
+                    Check("missing tja2fumen: " + opName, false, ex.Message);
                 }
             }
 
