@@ -2,41 +2,29 @@
 
 **日本語** | [English](README.md)
 
-TJA譜面を、Nintendo Switch版『太鼓の達人 ドンダフルフェスティバル』用のRomFSデータ（`atmosphere/contents/<TitleID>/romfs/Data/StreamingAssets/Cache/`）へ直接変換するツールです。
-
-## 対応バージョン
-
-JP v6.2.0 / JP v7.0.0 / US v7.0.0 / ASIA v6.2.0。GUIの「バージョン」で選択してください。
-
-## 前提条件（Switch側）
-
-Switch本体に [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0以上**（`romfs_cache` + 楽曲スロット拡張）が適用されている必要があります。曲バンドルは `romfs/Data/StreamingAssets/Cache/` へ直接出力されるため、`SDCache` の4GB分割やJKSV / DBIによるCache Storageへのインポートは不要です。
-
-## 使い方
-
-1. Switch版の `readassets` フォルダ（`musicdata.unity3d` を含む）を用意します。
-2. `tja-to-switch-gui.exe` を起動し、フォルダや譜面を選択して変換します。
-3. 出力された `atmosphere/contents` フォルダをSDカードへコピーします（またはGUIの「SDカード同期先」を指定します）。
+TJA譜面をNintendo Switch版『太鼓の達人 ドンダフルフェスティバル』用のRomFSデータ（`atmosphere/contents/<TitleID>/romfs/Data/StreamingAssets/Cache/`）へ直接変換するツールです。
 
 ## 必要なもの
 
 - Windows 10 / 11
-- `tja2fumen.dll`（`tja-to-switch-gui.exe` / `Bridge.exe` と同じフォルダに配置。`RF.TekaTeka.dll`、`SonicAudioLib.dll`、`BepInEx`、Steam版ゲーム本体は**不要**です）
-- Switch版の `readassets` フォルダ（`musicdata.unity3d` を含むもの）
+- Switch本体への [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0以上**（`romfs_cache`）の導入
+- `tja2fumen.dll`（リリースzipに同梱。`tja-to-switch-gui.exe` と同じフォルダに配置、または環境変数 `TJA2FUMEN_DLL` で指定。[tja2fumen](https://github.com/TekaTeka/tja2fumen) / [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からも入手可）。Steam版ゲーム、`BepInEx`、`RF.TekaTeka.dll`、`SonicAudioLib.dll` は不要です。
+- Switch版の `readassets` フォルダ（`musicdata.unity3d` を含むもの。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku)）
 
-## 必要なファイルと配置場所
+## 対応バージョンとベースアセット配置
 
-### `tja2fumen.dll`
+`tja-to-switch-gui.exe` と同じ場所に以下のフォルダ名で配置するか、GUIの「ベースアセット」で任意のフォルダを指定してください。
 
-`tja-to-switch-gui.exe` / `Bridge.exe` の隣に `tja2fumen.dll` を配置してください（または環境変数 `TJA2FUMEN_DLL` でパスを指定します）。`tja2fumen.dll` は [tja2fumen](https://github.com/TekaTeka/tja2fumen) / [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) から入手できます。
+- **JP v6.2.0**: `switch_base_readassets\`
+- **JP v7.0.0**: `switch_base_readassets_jp7\`
+- **US v7.0.0**: `switch_base_readassets_us7\`
+- **ASIA v6.2.0**: `switch_base_readassets_asia62\`
 
-### Switch版 readassets（ベースアセット）
+## 使い方
 
-次のどちらかに配置してください。
-
-- `tja-to-switch-gui.exe` の隣に、GUIで選択中のバージョン名のフォルダとして配置します。`switch_base_readassets\`（JP v6.2.0。自動検出されます）、`switch_base_readassets_jp7\`（JP v7.0.0）、`switch_base_readassets_us7\`（US v7.0.0）、`switch_base_readassets_asia62\`（ASIA v6.2.0）。いずれも `musicdata.unity3d` を含むフォルダです。
-- 任意の場所に置き、GUIの「ベースアセット」欄でフォルダを指定します。
+1. `tja-to-switch-gui.exe` を起動し、譜面とバージョンを選んで変換します。
+2. 出力された `atmosphere/contents` をSDカードへコピーします（GUIのSDカード同期も利用可）。`SDCache` 分割やJKSV / DBIインポートは不要です。
 
 ## 免責事項
 
-個人利用・研究目的で提供されています。導入やデータ改変で生じたいかなる問題についても作者は責任を負いません。オンラインマルチプレイでの改変データ利用は行わないでください。
+個人利用・研究目的限定です。利用は自己責任で行い、オンラインでは使用しないでください。
