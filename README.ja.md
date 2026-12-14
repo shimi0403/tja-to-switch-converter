@@ -8,7 +8,7 @@ TJA譜面をNintendo Switch版『太鼓の達人 ドンダフルフェスティ�
 
 - Windows 10 / 11
 - Switch本体への [shimix-taiko-patch](https://github.com/shimi0403/shimix-taiko-patch) **v1.2.0以上**（`romfs_cache`）の導入
-- `tja2fumen.dll`（リリースzipに同梱。`tja-to-switch-gui.exe` と同じフォルダに配置、または環境変数 `TJA2FUMEN_DLL` で指定。[tja2fumen](https://github.com/TekaTeka/tja2fumen) / [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からも入手可）。Steam版ゲーム、`BepInEx`、`RF.TekaTeka.dll`、`SonicAudioLib.dll` は不要です。
+- `tja2fumen.dll`（リリースzipに同梱。`tja-to-switch-gui.exe` と同じフォルダに配置、または環境変数 `TJA2FUMEN_DLL` で指定。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からも入手可）。Steam版ゲーム、`BepInEx`、`RF.TekaTeka.dll`、`SonicAudioLib.dll` は不要です。
 - Switch版の `readassets` フォルダ（`musicdata.unity3d` を含むもの。[TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku)）
 
 ## 対応バージョンとベースアセット配置
@@ -28,7 +28,7 @@ TJA譜面をNintendo Switch版『太鼓の達人 ドンダフルフェスティ�
    - [Releases](https://github.com/shimi0403/tja-to-switch-converter/releases) から最新版の zip（`tja-to-switch-v1.2.0-win-x64.zip`）をダウンロードして任意のフォルダに解凍します。
    - 同じフォルダ内に `tja-to-switch-gui.exe`、`Bridge.exe`、`tja2fumen.dll` が揃っていることを確認してください。
 3. **ベースアセット（`readassets`）の配置**
-   - お使いのSwitch版ゲームと同じバージョンの `readassets` フォルダ（中に `musicdata.unity3d` があるもの）を用意し、`tja-to-switch-gui.exe` と同じフォルダへ上記「対応バージョンとベースアセット配置」のフォルダ名（例: 日本版 v7.0.0 なら `switch_base_readassets_jp7`）で配置します（GUIの「ベースアセット」から別フォルダを指定することもできます）。
+   - [TekaTeka-kosoku](https://gitea.tendokyu.moe/shimi/TekaTeka-kosoku) からお使いのSwitch版ゲームと同じバージョンの `readassets` フォルダ（中に `musicdata.unity3d` があるもの）を用意し、`tja-to-switch-gui.exe` と同じフォルダへ上記「対応バージョンとベースアセット配置」のフォルダ名（例: 日本版 v7.0.0 なら `switch_base_readassets_jp7`）で配置します（GUIの「ベースアセット」から別フォルダを指定することもできます）。
 4. **GUIで譜面を変換**
    1. `tja-to-switch-gui.exe` をダブルクリックして起動します。
    2. **譜面フォルダ** に、変換したい `.tja` ファイルと音源（`.ogg` / `.wav` / `.mp3`）が入っているフォルダを指定します（ジャンル別フォルダごとの自動読み込みに対応）。
